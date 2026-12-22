@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-*/
+
+# IDE ve önbellek
+.idea/
+.cache/
+
+# Derleme çıktıları
+build/
+build-compiler/
+dist/
+release/
+*.log
+
+# Büyük ikili dosyalar, modeller ve harici araçlar
+*.dll
+models/
+tools/
+cuda/
+
+# Kişisel veriler ve test dosyaları
+data/
+playlists/
+translated_subs/
+recovered-test-data/
+*.mkv
+*.mp4
+*.srt
+*.bak
+.env

@@ -1,0 +1,16 @@
+# Arayüz Qt Essentials, oynatma libmpv kullanır.
+PySide6-Essentials>=6.6
+python-mpv>=1.0.5
+yt-dlp[default]
+
+# Oto Çeviri (gömülü altyazı çevirisi): model uygulamayla gelmez, kullanıcı isteyince huggingface_hub ile indirilir.
+# torch / transformers GEREKMEZ (hazır CTranslate2 modeli + sentencepiece ile doğrudan tokenizasyon).
+ctranslate2>=4.0
+sentencepiece
+pysrt
+huggingface_hub
+# Sesten çeviri için Whisper modeli (base / small) Tercihler → Çeviri bölümünden indirilir.
+faster-whisper>=1.2.1
+# GPU (CUDA 12) için isteğe bağlı; yoksa otomatik CPU'ya düşer:
+#   nvidia-cublas-cu12
+#   nvidia-cudnn-cu12
