@@ -23,7 +23,16 @@ değiştirilebilir renkler ve sade arayüz.
 - 📃 **Oynatma listeleri:** sıra, karıştır, tekrar, kaldığı yerden devam
 - 🎨 **Kişiselleştirme:** tema, vurgu rengi ve altyazı görünümü
 
-## Kurulum
+## ⬇️ İndir (Windows)
+
+**Gereksinim:** Windows 10/11, 64 bit. 32 bit Windows desteklenmez.
+
+**[Lumen-Setup.exe dosyasını son sürümden indir](../../releases/latest)**
+
+Kurulum dosyasıyla Python veya `libmpv-2.dll` kurman gerekmez. Çeviri modelleri uygulama içinden
+(**Tercihler → Çeviri**) ayrıca indirilir. YouTube bağlantıları için Deno gerekir: `winget install DenoLand.Deno`
+
+## Kurulum (kaynak koddan)
 ```bash
 pip install -r requirements.txt
 python main.py                      # boş açılır
