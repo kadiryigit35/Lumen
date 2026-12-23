@@ -50,6 +50,9 @@ from app.window import MainWindow  # noqa: E402
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Lumen")
+    if os.environ.get("LUMEN_PERF"):
+        from app import perf
+        perf.start(app)
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:

@@ -31,3 +31,5 @@ recovered-test-data/
 *.srt
 *.bak
 .env
+
+lumen.zip

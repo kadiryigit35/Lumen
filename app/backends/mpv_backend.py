@@ -1,6 +1,7 @@
 import locale
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -91,6 +92,44 @@ class MpvBackend(PlayerBackend):
         self._shots = str(shots)
         self.screenshot_dir = str(shots)
         self._file_loaded.connect(self._after_loaded)
+
+        # sürükleme aramaları ayrı thread'de: disk / önbellek beklerken arayüz kilitlenmesin
+        self._scrub_target = None
+        self._scrub_stop = False
+        self._scrub_lock = threading.Lock()
+        self._scrub_wake = threading.Event()
+        self._scrub_thread = None
+
+    def scrub(self, seconds):
+        """Beklemeden döner; yalnızca en son hedef aranır."""
+        if self._mpv is None:
+            return
+        if self._scrub_thread is None:
+            self._scrub_thread = threading.Thread(target=self._scrub_loop, name="lumen-scrub", daemon=True)
+            self._scrub_thread.start()
+        self._scrub_target = seconds
+        self._scrub_wake.set()
+
+    def scrub_end(self):
+        """Bekleyen hedefi iptal et; döndüğünde eski bir arama artık son aramadan sonra gidemez."""
+        with self._scrub_lock:
+            self._scrub_target = None
+
+    def _scrub_loop(self):
+        while True:
+            self._scrub_wake.wait()
+            self._scrub_wake.clear()
+            if self._scrub_stop:
+                return
+            with self._scrub_lock:
+                t, self._scrub_target = self._scrub_target, None
+                if t is None:
+                    continue
+                self.seek(t, fast=True)
+            deadline = time.monotonic() + 1.0
+            time.sleep(0.06)
+            while not self._scrub_stop and time.monotonic() < deadline and self.prop("seeking", False):
+                time.sleep(0.02)   # önceki arama bitmeden yenisini gönderme
 
     # --- yardımcılar
     def _set(self, key, value):
@@ -561,6 +600,10 @@ class MpvBackend(PlayerBackend):
             self._set(key, value)
 
     def shutdown(self):
+        self._scrub_stop = True
+        self._scrub_wake.set()
+        if self._scrub_thread is not None:
+            self._scrub_thread.join(2.0)
         try:
             self._mpv.terminate()
         except Exception:

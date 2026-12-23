@@ -13,7 +13,7 @@ from PySide6.QtGui import QBrush, QColor, QCursor, QDesktopServices, QKeySequenc
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractSlider, QApplication, QComboBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QSizePolicy, QSlider, QSplitter, QStyle, QToolButton, QToolTip, QVBoxLayout,
+    QSizePolicy, QSlider, QSplitter, QStyle, QToolButton, QVBoxLayout,
 )
 
 from . import paths, profiles, resolver, subtitles
@@ -50,6 +50,8 @@ SEEK_HOLD = 1.0         # yerel arama sonrası mpv'nin eski konumunu yok sayma s
 SEEK_HOLD_NET = 2.5     # ağ/online arama sonrası mpv'nin eski konumunu yok sayma süresi (sn)
 SEEK_BUSY_EXTRA = 12.0  # mpv hala arıyor / tamponluyorsa tutma süresine eklenebilecek en fazla süre (sn)
 SEEK_TOLERANCE = 1.5    # mpv'nin hedefe ulaştığı kabul edilecek fark (sn)
+LONG_VIDEO_SECS = 600   # bundan uzun videoda çubuk bırakılınca anahtar kareye gidilir (tam kare arama donduruyor)
+MARK_ROLE = Qt.UserRole + 3   # liste öğesine en son uygulanan "şimdi çalıyor" biçimi
 WD_FIRST_MS = 4500      # online aramadan sonra sesin oturması için bekleme süresi (ms)
 WD_CHECK_MS = 1200      # ilk ölçümle karşılaştırma ölçümü arası (ms)
 CLICK_DELAY_MS = DOUBLE_CLICK_MS + 40   # tek tıklama, çift tıklama gelmediği anlaşılana dek bekler (ms)
@@ -122,6 +124,7 @@ class SeekSlider(QSlider):
     """Tıklanan yere atlayan, üzerine gelince zaman gösteren ilerleme çubuğu."""
 
     hovered = Signal(float, object)  # oran (0-1), ekran konumu
+    unhovered = Signal()
     PAD = 6  # tutamacın yarı genişliği: uçlarda tıklama konumu tutamaçla hizalı olsun
 
     def __init__(self):
@@ -161,7 +164,7 @@ class SeekSlider(QSlider):
         super().mouseReleaseEvent(e)
 
     def leaveEvent(self, e):
-        QToolTip.hideText()
+        self.unhovered.emit()
         super().leaveEvent(e)
 
 
@@ -197,6 +200,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._seek_target = None
         self._seek_fast = False
         self._seek_until = 0.0
+        self._scrub_resume = False      # sürükleme bitince oynatmaya devam edilecek mi
         self._remaining = False
         self._pending_src = None
         self._pending_start = 0.0
@@ -312,7 +316,6 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._apply_subtitles()
         self._apply_repeat()
         self._apply_norm()
-        QTimer.singleShot(1500, lambda: self.streams.warm_up(self._stream_format()))
         QTimer.singleShot(900, self._ensure_hud)   # tam ekran kontrol penceresini boşta önceden oluştur
 
     # ---------------------------------------------------------------- tema / profil / altyazı
@@ -493,8 +496,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._chrome_layout.setContentsMargins(0, 0, 0, 0)
         self._chrome_layout.setSpacing(0)
 
-        self._build_titlebar()
-        self._chrome_layout.addWidget(self.titlebar)
+        self._build_titlebar()   # yerleşime _dock_window_controls ekler: videonun üstünde yüzer, yer kaplamaz
 
         # --- video + oynatma listesi
         self.video = self.backend.widget()
@@ -534,10 +536,11 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.lbl_dur.clicked.connect(self._toggle_remaining)
         self.seek = SeekSlider()
         self.seek.setEnabled(False)
-        self.seek.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
+        self.seek.sliderPressed.connect(self._on_seek_pressed)
         self.seek.sliderMoved.connect(self._on_seek_moved)
         self.seek.sliderReleased.connect(self._on_seek_released)
         self.seek.hovered.connect(self._on_seek_hover)
+        self.seek.unhovered.connect(lambda: self.lbl_hover.clear())
         seek_row.addWidget(self.lbl_pos)
         seek_row.addWidget(self.seek, 1)
         seek_row.addWidget(self.lbl_dur)
@@ -560,6 +563,10 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.btn_repeat = self._plain_tool("Tekrar (R)", self._cycle_repeat)
         br.addWidget(self.btn_shuffle)
         br.addWidget(self.btn_repeat)
+        br.addSpacing(8)
+        # çubuğun üstündeki konumun süresi: ayrı ipucu penceresi açmak video çizimini aksatıyor
+        self.lbl_hover = QLabel("", objectName="muted")
+        br.addWidget(self.lbl_hover)
         br.addStretch(1)
 
         self.speed_combo = QComboBox()
@@ -592,6 +599,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         br.addWidget(self._tool("fullscreen", "Tam ekran (F)", self._toggle_fullscreen))
         cl.addLayout(br)
         self.controls.setAttribute(Qt.WA_NativeWindow)
+        self.titlebar.setAttribute(Qt.WA_NativeWindow)   # mpv'nin yerel penceresinin üstünde çizilebilsin
         self._dock_window_controls()
 
         # Klavye odağını kontroller almasın: Boşluk/ok tuşları sadece kısayollara gitsin.
@@ -828,6 +836,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self.streams.request(url, self._stream_format())
 
     def _ask_link(self, title):
+        self.streams.warm_up(self._stream_format())   # yt-dlp yalnızca bağlantı kullanılacaksa yüklensin
         clip = QApplication.clipboard().text().strip()
         dlg = LinkDialog(self, title, clip if resolver.is_url(clip) else "")
         dlg.url_ready.connect(self._prefetch_url)
@@ -881,7 +890,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _find_row(self, src):
         key = self._src_key(src)
         for i in range(self.playlist.count()):
-            if self._src_key(self.playlist.item(i).data(Qt.UserRole)) == key:
+            if self.playlist.item(i).data(Qt.UserRole + 2) == key:   # anahtar eklerken bir kez hesaplanır
                 return i
         return -1
 
@@ -897,6 +906,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _append_playlist_item(self, src):
         it = QListWidgetItem(self._display_name(src))
         it.setData(Qt.UserRole, src)
+        it.setData(Qt.UserRole + 2, self._src_key(src))
         it.setToolTip(src)
         self.playlist.addItem(it)
 
@@ -905,6 +915,11 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         for i in range(self.playlist.count()):
             it = self.playlist.item(i)
             cur = bool(self.source) and not self._from_queue and it.data(Qt.UserRole) == self.source
+            mark = f"{int(cur)}|{self._accent}|{self._text_color}"
+            old = it.data(MARK_ROLE)
+            if old == mark or (old is None and not cur):
+                continue                              # değişmeyen öğeye dokunma (uzun listede gereksiz çizim)
+            it.setData(MARK_ROLE, mark)
             f = it.font()
             f.setBold(cur)
             it.setFont(f)
@@ -930,15 +945,19 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         except OSError:
             names = []
         names.sort(key=natural_key)
-        self.playlist.clear()
-        seen = set()
-        for n in names:
-            key = os.path.normcase(n)
-            if key not in seen:
-                seen.add(key)
-                self._append_playlist_item(os.path.join(folder, n))
-        if os.path.normcase(os.path.basename(src)) not in seen:
-            self._append_playlist_item(src)
+        self.playlist.setUpdatesEnabled(False)   # toplu eklemede ara çizim yapma
+        try:
+            self.playlist.clear()
+            seen = set()
+            for n in names:
+                key = os.path.normcase(n)
+                if key not in seen:
+                    seen.add(key)
+                    self._append_playlist_item(os.path.join(folder, n))
+            if os.path.normcase(os.path.basename(src)) not in seen:
+                self._append_playlist_item(src)
+        finally:
+            self.playlist.setUpdatesEnabled(True)
         self._set_context(f"Klasör: {os.path.basename(folder) or folder}")
         if self.playlist.count() > 1 and not self.btn_list.isChecked() and not self.isFullScreen():
             self.btn_list.setChecked(True)
@@ -1085,6 +1104,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _on_playback_restart(self):
         """mpv: arama sonrası görüntü/ses gerçekten yeniden başladı. Aramadan bu yana geçen süreyi yazar
         (konum çubuğu hedefe hemen atladığı için asıl donma süresini ancak bu olay gösterir)."""
+        if self._seeking:
+            return   # sürükleme önizlemesi: burada mpv'den senkron okuma yapma (arayüzü bekletir)
         t = self.backend.prop("time-pos")
         valid_position = isinstance(t, (int, float)) and not isinstance(t, bool)
         if self._seek_target is not None:
@@ -1748,7 +1769,16 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._update_time_ui()
 
     def _update_time_ui(self):
-        self.lbl_pos.setText(fmt(self.position))
+        # Etiket genişliği sabit: rakamlar değiştikçe çubuk daralıp genişlemesin (titreme)
+        widest = re.sub(r"\d", "8", "-" + fmt(self.duration))
+        self.lbl_pos.ensurePolished()
+        width = self.lbl_pos.fontMetrics().horizontalAdvance(widest) + 4
+        if self.lbl_pos.minimumWidth() != width or self.lbl_pos.maximumWidth() != width:
+            self.lbl_pos.setFixedWidth(width)
+            self.lbl_dur.setFixedWidth(width)
+            self.lbl_hover.setFixedWidth(width + self.lbl_hover.fontMetrics().horizontalAdvance("→ "))
+        if not self._seeking:   # sürüklerken soldaki süre imlecin hedefini gösterir: ezme
+            self.lbl_pos.setText(fmt(self.position))
         if self._remaining and self.duration > 0:
             self.lbl_dur.setText("-" + fmt(self.duration - self.position))
         else:
@@ -1816,17 +1846,36 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _on_seek_hover(self, frac, global_pos):
         if self.duration > 0:
-            QToolTip.showText(global_pos, fmt(frac * self.duration), self.seek)
+            text = "→ " + fmt(frac * self.duration)
+            if text != self.lbl_hover.text():
+                self.lbl_hover.setText(text)
+
+    def _on_seek_pressed(self):
+        self._seeking = True
+        self.lbl_hover.clear()
+        # yerelde sürüklerken duraklat: hem ses cızırtısı olmaz hem de sona yaklaşınca sonraki videoya atlanmaz
+        self._scrub_resume = not self._is_online() and self.state == "playing"
+        if self._scrub_resume:
+            self.backend.pause()
 
     def _on_seek_moved(self, val):
         if self.duration <= 0:
             return
-        self.lbl_pos.setText(fmt(val / SEEK_RANGE * self.duration))
+        t = val / SEEK_RANGE * self.duration
+        self.lbl_pos.setText(fmt(t))
+        if self._is_online():
+            return                                   # online: her arama ağ isteği; yalnızca bırakınca aranır
+        self.backend.scrub(max(0.0, min(t, self.duration - 1.0)))   # beklemez; arama ayrı thread'de
 
     def _on_seek_released(self):
+        self.backend.scrub_end()
         self._seeking = False
         if self.duration > 0:
-            self._do_seek(self.seek.value() / SEEK_RANGE * self.duration)
+            fast = self._is_online() or self.duration >= LONG_VIDEO_SECS
+            self._do_seek(self.seek.value() / SEEK_RANGE * self.duration, fast=fast)
+        if self._scrub_resume:
+            self._scrub_resume = False
+            self.backend.play()
 
     def _refresh_seek_tips(self):
         seconds = self.cfg.get("dbl_seek_secs")
@@ -1925,7 +1974,6 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _enter_fullscreen(self):
         self._was_maximized = self.isMaximized()
-        self._reserve_bar_space(False)
         # Kontroller yüzen pencereye taşınacak: geçişte boşuna yerleşim hesaplanmasın diye önce gizle,
         # pencere geçişi (mpv yeniden boyutlanır) bitince bir sonraki turda bağla; böylece ana iş parçacığı tek
         # büyük blokta takkılmaz.
@@ -1984,13 +2032,14 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._hud.setGeometry(sg.x() + (sg.width() - w) // 2, sg.bottom() - h - 36, w, h)
 
     def _dock_window_controls(self):
+        """Pencere modu: başlık ve kontroller videonun üstüne bindirilir; gizlenince yerleşim değişmez."""
+        self._video_layers.addWidget(self.titlebar, 0, 0, Qt.AlignTop)
         self._video_layers.addWidget(self.controls, 0, 0, Qt.AlignBottom)
+        self.titlebar.raise_()
         self.controls.raise_()
-
-    def _reserve_bar_space(self, reserve):
-        policy = self.titlebar.sizePolicy()
-        policy.setRetainSizeWhenHidden(reserve)
-        self.titlebar.setSizePolicy(policy)
+        # liste sekmeleri ve alt düğmeleri çubukların altında kalmasın (video alanını etkilemez)
+        self.playlist_panel.layout().setContentsMargins(
+            10, self.titlebar.maximumHeight() + 10, 10, self.controls.sizeHint().height() + 10)
 
     def _set_controls_visible(self, visible):
         """Kontrolleri göster / gizle: tam ekranda yüzen alt panel; pencere modunda üst başlık + alt çubuk."""
@@ -2001,10 +2050,12 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._controls_shown = visible
         if not self.isFullScreen():
             if not visible:
-                self._reserve_bar_space(True)
                 self._reset_control_states()
             self.titlebar.setVisible(visible)
             self.controls.setVisible(visible)
+            if visible:
+                self.titlebar.raise_()
+                self.controls.raise_()
             return
         if visible:
             self._place_overlay()

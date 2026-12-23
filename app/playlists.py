@@ -154,6 +154,7 @@ class PlaylistEditDialog(StyledDialog):
         self.lst.setDragDropMode(QAbstractItemView.InternalMove)
         self.lst.setDefaultDropAction(Qt.MoveAction)
         self.lst.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self._seen = set()   # tekrar kontrolü: her eklemede listeyi baştan tarama
         for src, title in items:
             self._add(src, title)
         self.body.addWidget(self.lst, 1)
@@ -191,9 +192,9 @@ class PlaylistEditDialog(StyledDialog):
 
     # --- öğeler
     def _add(self, src, title=""):
-        for i in range(self.lst.count()):
-            if self.lst.item(i).data(Qt.UserRole) == src:
-                return
+        if src in self._seen:
+            return
+        self._seen.add(src)
         it = QListWidgetItem(title or self._owner._display_name(src))
         it.setData(Qt.UserRole, src)
         it.setFlags(it.flags() | Qt.ItemIsEditable)
@@ -218,6 +219,7 @@ class PlaylistEditDialog(StyledDialog):
 
     def _remove_selected(self):
         for it in self.lst.selectedItems():
+            self._seen.discard(it.data(Qt.UserRole))
             self.lst.takeItem(self.lst.row(it))
         self._update_count()
 
@@ -832,10 +834,22 @@ class PlaylistMixin:
         self.order.set_shuffle(self.order.shuffle)
         self.playlist.clear()
         self._set_context(f"Playlist: {_trunc(name, 40)}")   # ayrı bir çalan liste; kullanıcı sırasına dokunulmaz
-        for src, title in items:
-            row = self._add_to_playlist(src)
-            if title:
-                self.playlist.item(row).setText(title)
+        # liste yeni boşaltıldı: her öğede _find_row ile baştan taramak yerine (O(n²)) küme/sözlük kullan
+        rows = {}
+        self.playlist.setUpdatesEnabled(False)
+        try:
+            for src, title in items:
+                if not resolver.is_url(src):
+                    src = os.path.abspath(os.path.expanduser(src))
+                key = self._src_key(src)
+                row = rows.get(key)
+                if row is None:
+                    self._append_playlist_item(src)
+                    row = rows[key] = self.playlist.count() - 1
+                if title:
+                    self.playlist.item(row).setText(title)
+        finally:
+            self.playlist.setUpdatesEnabled(True)
         if not self.btn_list.isChecked() and not self.isFullScreen():
             self.btn_list.setChecked(True)
             self._toggle_playlist()

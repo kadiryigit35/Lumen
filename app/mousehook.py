@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 import time
 
 from PySide6.QtCore import QObject, Signal
@@ -62,6 +63,7 @@ class VideoMouseHook(QObject):
     (Çift tıklamayı biz sayarız: ikinci tıklamada 'click' yerine 'dblclick' gelir.)"""
 
     action = Signal(str)
+    _raw = Signal(int, int, int, int, float)   # kanca thread'i -> arayüz thread'i
 
     def __init__(self, accept, dbl_seconds=0.35, parent=None):
         super().__init__(parent)
@@ -71,38 +73,59 @@ class VideoMouseHook(QObject):
         self._wheel_acc = 0
         self._hook = None
         self._proc = None                     # C geri çağrısı çöp toplanmasın diye tutulur
+        self._thread = None
+        self._tid = 0
+        self._raw.connect(self._dispatch)     # farklı thread'den gelince Qt kuyruğa alır
 
     def start(self) -> bool:
+        """Kanca kendi thread'inde, kendi mesaj döngüsüyle çalışır: arayüz meşgulken imleç onu beklemez."""
         if not IS_WIN:
             return False
-        if self._hook:
+        if self._thread:
             return True
-        proc = _HOOKPROC(self._callback)
-        h = _user32.SetWindowsHookExW(WH_MOUSE_LL, proc, _kernel32.GetModuleHandleW(None), 0)
-        if not h:
+        ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(ready,), name="lumen-mousehook", daemon=True)
+        self._thread.start()
+        ready.wait(2.0)
+        if not self._hook:
+            self.stop()
             return False
-        self._proc, self._hook = proc, h
         return True
 
-    def stop(self):
-        if self._hook:
-            _user32.UnhookWindowsHookEx(self._hook)
+    def _run(self, ready):
+        self._tid = _kernel32.GetCurrentThreadId()
+        msg = wintypes.MSG()
+        _user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)   # mesaj kuyruğunu oluştur
+        self._proc = _HOOKPROC(self._callback)
+        self._hook = _user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, _kernel32.GetModuleHandleW(None), 0)
+        ready.set()
+        if not self._hook:
+            return
+        while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+        _user32.UnhookWindowsHookEx(self._hook)
         self._hook = None
-        self._proc = None
+
+    def stop(self):
+        t, self._thread = self._thread, None
+        if t:
+            _user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)   # WM_QUIT
+            t.join(1.0)
 
     # ---------------------------------------------------------------- iç
     def _callback(self, code, wparam, lparam):
         try:
             if code == 0 and wparam in (WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL):
                 st = ctypes.cast(lparam, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
-                self._dispatch(wparam, st.pt.x, st.pt.y, st.mouseData)
+                # burada Qt'ye dokunma: yalnızca kuyruğa at ve hemen dön
+                self._raw.emit(wparam, st.pt.x, st.pt.y, ctypes.c_short((st.mouseData >> 16) & 0xFFFF).value,
+                               time.monotonic())
         except Exception:
             pass
         return _user32.CallNextHookEx(self._hook, code, wparam, lparam)   # olayı hiç yutmadan geçir
 
-    def _dispatch(self, wparam, x, y, data):
+    def _dispatch(self, wparam, x, y, delta, now):
         if wparam == WM_MOUSEWHEEL:
-            delta = ctypes.c_short((data >> 16) & 0xFFFF).value
             if not delta or not self._accept("wheel", x, y):
                 return
             if self._wheel_acc * delta < 0:
@@ -118,7 +141,6 @@ class VideoMouseHook(QObject):
         else:
             if not self._accept("click", x, y):
                 return
-            now = time.monotonic()
             lx, ly, lt = self._last
             if now - lt <= self._dbl and abs(x - lx) <= DBL_DIST and abs(y - ly) <= DBL_DIST:
                 self._last = (0, 0, 0.0)       # üçüncü tıklama yeni bir seri başlatır
