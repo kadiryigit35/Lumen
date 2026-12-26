@@ -37,7 +37,10 @@ from .stt import build_audio_cmd
 
 TMP_ROOT = Path(tempfile.gettempdir()) / "lumen_subs"
 _PROGRESS_LINE = re.compile(r"^([A-Za-z_0-9]+)=(.*)$")
-LIVE_SECONDS = 90
+LIVE_SECONDS = 30            # olağan parça uzunluğu
+LIVE_RAMP = (0, 12, 32)      # başlangıç / atlama noktasından: 12 sn, 20 sn, sonra 30'ar sn
+LIVE_OVERLAP = 3             # sınırdaki cümle yarım kalmasın diye fazladan dinlenen süre
+LIVE_AHEAD = 4               # oynatılan yerin önünde hazır tutulacak parça sayısı
 
 
 @dataclass
@@ -53,6 +56,8 @@ class _LiveAudio:
     completed: dict = field(default_factory=dict)
     active: int | None = None
     position: float | None = None
+    started: float = 0.0          # süren parçanın başlama anı
+    cost: float = 0.0             # son parçanın işlenme süresi (sn)
 
 
 def purge_stale(max_age_s: int = 86400):
@@ -222,18 +227,21 @@ class _SttJob(QThread):
 
 class _TranslateJob(QThread):
     progress = Signal(int, str)
+    partial = Signal(str)
     done = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, raw: str, src_code: str, lang: str, work_dir: Path, parent=None, *, live=False):
+    def __init__(self, raw: str, src_code: str, lang: str, work_dir: Path, parent=None, *, live=False,
+                 start_ms=0):
         super().__init__(parent)
         self.work_dir = work_dir
         self.dst = work_dir / f"translated_{lang}.srt"
         self._wp = WorkerProcess(
             ["translate", "--src", raw, "--dst", str(self.dst), "--src-lang", src_code,
              "--tgt-lang", TARGETS[lang][1], "--model-dir", str(nllb_dir()),
-             *(["--live-chunk"] if live else [])],
+             *(["--live-chunk"] if live else []), "--start-ms", str(int(start_ms))],
             work_dir / "worker.log")
+        self._wp.on_partial = lambda: self.partial.emit(str(self.dst))
 
     def cancel(self):
         self._wp.terminate()
@@ -261,6 +269,7 @@ class SubtitleTranslateService(QObject):
     finished_ok = Signal(str, str)      # (translated_<dil>.srt yolu, dil kodu)
     failed = Signal(str)
     live_ready = Signal(str, str)
+    partial_ready = Signal(str, str)   # çeviri sürerken hazır olan kısım (yol, dil)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -288,11 +297,12 @@ class SubtitleTranslateService(QObject):
         """Çalışan / son iş sesten (faster-whisper) mi başladı."""
         return self._stt
 
-    def start(self, stream, lang, sub_src=None, headers=None, sub_lang="", sub_index=None):
+    def start(self, stream, lang, sub_src=None, headers=None, sub_lang="", sub_index=None, position=0.0):
         """stream: oynayan videonun yolu/URL'si; sub_src: harici altyazı URL'si/dosyası (varsa);
         sub_index: gömülü akışın kapsayıcıdaki numarası (mpv ff-index)."""
         self.cancel_and_cleanup()
         self._lang = lang
+        self._start_ms = max(0, int(position * 1000))
         self._stt = False
         self._working = True
         self._work_dir = TMP_ROOT / uuid.uuid4().hex
@@ -315,8 +325,9 @@ class SubtitleTranslateService(QObject):
         directory = TMP_ROOT / uuid.uuid4().hex
         directory.mkdir(parents=True)
         start = min(max(0, int(position)), max(0, math.ceil(duration) - 1))
-        boundaries = sorted({*range(0, math.ceil(duration), LIVE_SECONDS),
-                             start, min(duration, start + 15), duration})
+        boundaries = sorted({*range(0, start, LIVE_SECONDS), *(start + s for s in LIVE_RAMP if start + s < duration),
+                             *range(start + LIVE_RAMP[-1] + LIVE_SECONDS, math.ceil(duration), LIVE_SECONDS),
+                             duration})
         self._live = _LiveAudio(audio_src, lang, headers, ff_index, duration, model, directory, boundaries)
 
     def update_live(self, position, playing):
@@ -327,22 +338,38 @@ class SubtitleTranslateService(QObject):
         jumped = live.position is not None and abs(position - live.position) > 8
         live.position = position
         current = max(0, min(last, bisect_right(live.boundaries, position) - 1))
-        wanted = [current]
-        if playing and current < last:
-            wanted.append(current + 1)
-        pending = next((index for index in wanted if index not in live.completed), None)
+        if jumped and current not in live.completed and current != live.active:
+            self._split_live(current, int(position))
+            last = len(live.boundaries) - 2
+            current = max(0, min(last, bisect_right(live.boundaries, position) - 1))
         if self._working:
-            if not jumped or live.active == pending:
-                return
-            self._cancel_job()
+            return      # süren parça kısa: iptal edip modelleri yeniden yüklemektense bitmesini bekle
+        # video durmaz; neredeyse geçilmiş parçayla uğraşma, izleyicinin varacağı yeri hazırla
+        margin = min(8.0, live.cost * 0.3) if playing else 0.0
+        pending = next((i for i in range(current, min(last, current + LIVE_AHEAD) + 1)
+                        if i not in live.completed and live.boundaries[i + 1] - position > margin), None)
         if pending is not None:
             live.active = pending
+            live.started = time.monotonic()
             start, end = live.boundaries[pending:pending + 2]
             self._start_audio_job(live.source, live.lang, live.headers, live.ff_index,
-                                  end - start, live.model, start=start)
+                                  min(end + LIVE_OVERLAP, live.duration) - start, live.model, start=start)
+
+    def _split_live(self, current, position):
+        """Atlanan yerde de ilk sonuç hızlı gelsin: o parçayı 12 / 20 sn'lik dilimlere böl."""
+        live = self._live
+        low, high = live.boundaries[current:current + 2]
+        new = [position + s for s in LIVE_RAMP if low + 2 < position + s < high - 2]
+        if not new:
+            return
+        live.boundaries[current + 1:current + 1] = new
+        live.completed = {(i + len(new) if i > current else i): c for i, c in live.completed.items()}
+        if live.active is not None and live.active > current:
+            live.active += len(new)
 
     def _start_audio_job(self, audio_src, lang, headers, ff_index, duration, model, *, start=None):
         self._lang = lang
+        self._start_ms = 0
         self._stt = True
         self._working = True
         self._work_dir = TMP_ROOT / uuid.uuid4().hex
@@ -380,7 +407,9 @@ class SubtitleTranslateService(QObject):
 
     def _run_translate(self, raw, src_code):
         previous = self._job
-        job = _TranslateJob(raw, src_code, self._lang, self._work_dir, self, live=self.live)
+        job = _TranslateJob(raw, src_code, self._lang, self._work_dir, self, live=self.live,
+                            start_ms=self._start_ms)
+        job.partial.connect(lambda path, j=job: self._job is j and self.partial_ready.emit(path, self._lang))
         if self._stt:       # sesten yolda ilk %70 ses tanımaya ayrılmıştır; çeviri son %30'u doldurur
             job.progress.connect(lambda p, m, j=job: self._job is j and self.progress.emit(70 + int(p * 0.3), m))
         else:
@@ -406,17 +435,22 @@ class SubtitleTranslateService(QObject):
     def _merge_live_chunk(self, path):
         live = self._live
         index = live.active
+        live.cost = time.monotonic() - live.started
         cues = pysrt.open(path, encoding="utf-8-sig")
         start = round(live.boundaries[index] * 1000)
         length = round(live.boundaries[index + 1] * 1000) - start
         live.completed[index] = [cue for cue in cues if 0 <= cue.start.ordinal < min(cue.end.ordinal, length)]
         for cue in live.completed[index]:
             cue.start.ordinal += start
-            cue.end.ordinal = start + min(cue.end.ordinal, length)
+            cue.end.ordinal = start + cue.end.ordinal
         if live.completed[index]:
             output = pysrt.SubRipFile()
+            last_end = 0
             for i in sorted(live.completed):
                 for cue in live.completed[i]:
+                    if (cue.start.ordinal + cue.end.ordinal) / 2 < last_end:
+                        continue      # örtüşmede iki kez duyulan cümle
+                    last_end = cue.end.ordinal
                     cue.index = len(output) + 1
                     output.append(cue)
             dst = live.directory / "live.srt"

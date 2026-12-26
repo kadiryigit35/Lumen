@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Signal
 
 from .. import profiles, resolver
+from ..i18n import tr
 from .base import NativeVideoWidget, PlayerBackend
 
 # Ağ videoları için hızlı başlatma: daha kısa analiz, bağlantı kopunca yeniden bağlanma
@@ -368,7 +369,7 @@ class MpvBackend(PlayerBackend):
 
     def osd(self, text, ms=1200):
         try:
-            self._mpv.command("show-text", text, str(ms))
+            self._mpv.command("show-text", tr(text), str(ms))
         except Exception:
             pass
 

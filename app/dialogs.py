@@ -1,6 +1,7 @@
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider
 
+from .i18n_widgets import QLabel, QPushButton
 from .ui_chrome import StyledDialog
 
 

@@ -8,7 +8,7 @@ import sys
 import time
 from urllib.parse import urlparse
 
-from PySide6.QtCore import QEasingCurve, QEvent, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractSlider, QApplication, QComboBox, QFileDialog, QFrame,
@@ -16,7 +16,9 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSlider, QSplitter, QStyle, QToolButton, QVBoxLayout,
 )
 
-from . import paths, profiles, resolver, subtitles
+from . import effects, i18n, paths, profiles, resolver, subtitles
+from . import keys
+from .i18n_widgets import QComboBox, QFileDialog, QLabel, QMenu, QMessageBox, QPushButton, QToolButton
 from .backends.mpv_backend import DOUBLE_CLICK_MS, MpvBackend
 from .clip_tool import ClipMixin, ClipPanel
 from .config import Config
@@ -29,6 +31,7 @@ from .playback import PlayOrder
 from .playlists import PlaylistMixin
 from .settings_dialog import SettingsDialog
 from .store import Store
+from .sub_panel import SubDelayPanel
 from .streams import StreamResolver
 from .streams import _is_youtube as is_youtube
 from . import ytproxy
@@ -36,7 +39,7 @@ from .subtrans.langs import ISO_TO_NLLB, TARGETS as TR_TARGETS
 from .subtrans.stt import installed_model
 from .subtrans.model_service import ModelService
 from .subtrans.service import SubtitleTranslateService
-from .theme import build_qss
+from .theme import build_qss, parse_overrides
 from .ui_chrome import GRIP, DragBar, LinkDialog, ResizeFrame, Toast, window_button
 
 APP_NAME = "Lumen"
@@ -55,6 +58,7 @@ MARK_ROLE = Qt.UserRole + 3   # liste öğesine en son uygulanan "şimdi çalıy
 WD_FIRST_MS = 4500      # online aramadan sonra sesin oturması için bekleme süresi (ms)
 WD_CHECK_MS = 1200      # ilk ölçümle karşılaştırma ölçümü arası (ms)
 CLICK_DELAY_MS = DOUBLE_CLICK_MS + 40   # tek tıklama, çift tıklama gelmediği anlaşılana dek bekler (ms)
+TR_WAIT_MSG = "Altyazı çevriliyor… Uzun videolarda bu işlem biraz zaman alabilir."
 SIDE_ZONE = 0.33     # video alanının sol / sağ üçte biri: çift tıklayarak sarma bölgeleri
 WHEEL_STEP = 5      # fare tekerleği bir tıkında ses değişimi (%)
 SUB_MARGIN_Y = 22   # mpv'nin varsayılan altıyazı alt boşluğu (720p ölçeğinde)
@@ -249,6 +253,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
         self._build_ui()
         self.toast = Toast(self)
+        self.sub_panel = SubDelayPanel(self)
         self._build_shortcuts()
         b = self.backend
         b.position_changed.connect(self._on_position)
@@ -265,16 +270,17 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
         # mpv'nin gömülü video penceresi fare olaylarını yuttuğu için (Qt'ye ulaşmaz) Windows'ta düşük seviyeli
         # bir fare kancasıyla tıklama / çift tıklama / tekerleği dinleriz; kanca yoksa mpv'nin tuş bağlamaları kullanılır.
-        self._mouse_hook = VideoMouseHook(self._mouse_accept, DOUBLE_CLICK_MS / 1000.0, self)
-        if self._mouse_hook.start():
-            self._mouse_hook.action.connect(self._on_mouse, Qt.QueuedConnection)
-        else:
-            self._mouse_hook = None
+        # Kanca ilk video açılınca kurulur: açılış sırasında kurulu olursa her fare hareketi Python'un meşgul
+        # yorumlayıcısını bekler ve tüm sistemde imleç takılır.
+        self._mouse_hook = None
+        self._mouse_hook_tried = False
 
         # Oto Çeviri: model yalnızca kullanıcı isteyince indirilir ve ayrı işlemde yüklenir (boştayken 0 MB)
         self._tr_video = None
         self._live_sub_id = None
         self._live_previous_sub = None
+        self._partial_sub_id = None     # çeviri sürerken eklenen ara altyazı parçası
+        self._tr_pct = 0                # altyazı menüsündeki ilerleme çubuğu
         self.model_service = ModelService(self)
         self.model_service.finished_ok.connect(self._on_model_ready)
         self.model_service.failed.connect(self._on_model_failed)
@@ -283,6 +289,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.sub_service.finished_ok.connect(self._on_tr_ready)
         self.sub_service.failed.connect(self._on_tr_failed)
         self.sub_service.live_ready.connect(self._on_live_subtitle)
+        self.sub_service.partial_ready.connect(self._on_tr_partial)
         self._live_timer = QTimer(self, interval=500)
         self._live_timer.timeout.connect(self._update_live_translation)
 
@@ -317,10 +324,23 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._apply_repeat()
         self._apply_norm()
         QTimer.singleShot(900, self._ensure_hud)   # tam ekran kontrol penceresini boşta önceden oluştur
+        QTimer.singleShot(0, self._apply_panel_alpha)
+        self.fx = effects.Effects(self, self.cfg)
+        i18n.on_change(self._retranslate)
+
+    def _retranslate(self):
+        """Widget metinleri i18n tarafından değiştirilir; yalnızca elle çizilen / üretilenleri yenile."""
+        self._refresh_library()
+        self.video.update()
+
+    def _color_overrides(self):
+        if self.cfg.get("color_mode") != "advanced":
+            return {}
+        return parse_overrides(self.cfg.get("colors_advanced"))
 
     # ---------------------------------------------------------------- tema / profil / altyazı
     def _apply_theme(self, refresh=True):
-        qss, t = build_qss(self.cfg.get("theme"), self.cfg.get("accent"))
+        qss, t = build_qss(self.cfg.get("theme"), self.cfg.get("accent"), self._color_overrides())
         QApplication.instance().setStyleSheet(qss)
         self._text_color, self._on_accent = t["text"], t["on_accent"]
         self._accent, self._muted_color = t["accent"], t["muted"]
@@ -339,7 +359,11 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _apply_subtitles(self):
         keys = ("sub_size", "sub_color", "sub_border", "sub_bold", "sub_font", "sub_box",
                 "sub_pos", "sub_codepage", "sub_lang", "sub_auto")
-        self.backend.apply_subtitle_style(subtitles.mpv_options({k: self.cfg.get(k) for k in keys}))
+        options = subtitles.mpv_options({k: self.cfg.get(k) for k in keys})
+        color = self._color_overrides().get("subtitle")
+        if color:
+            options["sub-color"] = color
+        self.backend.apply_subtitle_style(options)
         # stil yeniden yazıldı: konum ayardaki değere döndü; tam ekranda panel açıksa tekrar yukarı al
         self._sub_anim.stop()
         self._sub_pos_sent = int(self.cfg.get("sub_pos"))
@@ -368,14 +392,23 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
                     self.cfg.set(k, v)
                 if not self.cfg.get("notifications"):
                     self.toast.hide()
-                if changed & {"theme", "accent"}:
+                if changed & {"theme", "accent", "color_mode", "colors_advanced"}:
                     self._apply_theme()
+                    self._apply_subtitles()
+                if any(k.startswith("fx_") for k in changed):
+                    self.fx.apply()
                 if "dbl_seek_secs" in changed:
                     self._refresh_seek_tips()
                 if changed & {"profile", "hwdec", "fast_start", "online_quality"}:
                     self._apply_profile()
                 if any(k.startswith("sub_") for k in changed):
                     self._apply_subtitles()
+                if "keymap" in changed:
+                    self._apply_keys()
+                if "controls_alpha" in changed:
+                    self._apply_panel_alpha()
+                if changed & {"keymap", "sub_panel_alpha"}:
+                    self.sub_panel.refresh()
             dlg.apply_requested.connect(apply_values)
             if dlg.exec():
                 apply_values()
@@ -633,7 +666,10 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
                     fn()
             s = QShortcut(QKeySequence(key), self, activated=run)
             s.setContext(Qt.ApplicationShortcut)  # yüzen kontrol penceresi odaktayken de çalışsın
+            if isinstance(key, str):
+                self._shortcuts[key] = s    # varsayılan tuş = eylemin kimliği
 
+        self._shortcuts = {}
         sc("Space", self._toggle_play)
         sc("Left", lambda: self._seek_step(-1))
         sc("Right", lambda: self._seek_step(1))
@@ -657,6 +693,10 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         sc("J", self._cycle_sub)
         sc("Z", lambda: self._sub_delay(-0.1))
         sc("X", lambda: self._sub_delay(+0.1))
+        sc("Shift+Z", lambda: self._sub_delay(-0.5))
+        sc("Shift+X", lambda: self._sub_delay(+0.5))
+        sc("C", lambda: self._sub_delay(0))
+        sc("G", self.sub_panel.toggle)
         sc("Ctrl+Z", lambda: self._audio_delay(-0.1))
         sc("Ctrl+X", lambda: self._audio_delay(+0.1))
         sc("A", self._cycle_audio)
@@ -679,6 +719,11 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         sc("Ctrl+L", self._open_link_dialog)
         sc("Ctrl+V", self._open_clipboard)
         sc("Ctrl+,", self._open_settings)
+        self._apply_keys()
+
+    def _apply_keys(self):
+        for default, shortcut in self._shortcuts.items():
+            shortcut.setKey(QKeySequence(keys.key_for(self.cfg, default)))
 
     # ------------------------------------------------------------ pencere durumu
     def _toggle_max(self):
@@ -696,6 +741,21 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.root.style().unpolish(self.root)
         self.root.style().polish(self.root)
         self._refresh_max_icon()
+
+    def _follow_sub_panel(self):
+        panel = getattr(self, "sub_panel", None)
+        if panel is not None and panel.isVisible():
+            QTimer.singleShot(0, panel.place)
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self._follow_sub_panel()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._follow_sub_panel()
+        if hasattr(self, "_sub_anim"):
+            QTimer.singleShot(0, self._update_sub_lift)
 
     def changeEvent(self, e):
         if e.type() == QEvent.WindowStateChange and hasattr(self, "root"):
@@ -998,8 +1058,47 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _toggle_playlist(self):
         self._list_wanted = self.btn_list.isChecked()
-        self.playlist_panel.setVisible(self._list_wanted and not self.isFullScreen())
-        if self._list_wanted:
+        show = self._list_wanted and not self.isFullScreen()
+        self._finish_list_anim()
+        panel = self.playlist_panel
+        animate = (effects.enabled(self.cfg, "fx_panel_anim") and self.isVisible() and not self.isFullScreen()
+                   and show != panel.isVisible())
+        if not animate:
+            panel.setVisible(show)
+            if self._list_wanted:
+                self.splitter.setSizes([self.width() - 300, 300])
+            return
+        start = 0 if show else panel.width()
+        panel.setMinimumWidth(1)
+        panel.setMaximumWidth(max(1, start))
+        panel.setVisible(True)
+
+        def step(v):
+            v = max(1, int(v))
+            panel.setMaximumWidth(v)
+            self.splitter.setSizes([max(1, self.splitter.width() - v), v])
+
+        a = self._list_anim = QVariantAnimation(self)
+        a.setStartValue(float(start))
+        a.setEndValue(300.0 if show else 0.0)
+        a.setDuration(effects.duration(self.cfg, 180))
+        a.setEasingCurve(QEasingCurve.OutCubic)
+        a.valueChanged.connect(step)
+        a.finished.connect(self._finish_list_anim)
+        a.start()
+
+    def _finish_list_anim(self):
+        a, self._list_anim = getattr(self, "_list_anim", None), None
+        if a is None:
+            return
+        a.stop()
+        a.deleteLater()
+        panel = self.playlist_panel
+        panel.setMaximumWidth(380)
+        panel.setMinimumWidth(240)
+        show = self._list_wanted and not self.isFullScreen()
+        panel.setVisible(show)
+        if show:
             self.splitter.setSizes([self.width() - 300, 300])
 
     # ---------------------------------------------------- sıra: karıştır / tekrar
@@ -1088,6 +1187,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _on_loaded(self):
         """Her dosya yüklenişinde (durum 'çalıyor' kalsa bile) çalışır."""
+        self._start_mouse_hook()
         self._mark("file")
         self._recovering = False
         self._skipped.clear()
@@ -1100,6 +1200,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self.status("")
         self._refresh_sub_icon()
         self._prefetch_next()
+        QTimer.singleShot(400, self._update_sub_lift)   # video ölçüleri oturunca
 
     def _on_playback_restart(self):
         """mpv: arama sonrası görüntü/ses gerçekten yeniden başladı. Aramadan bu yana geçen süreyi yazar
@@ -1247,6 +1348,15 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             step = WHEEL_STEP if name == "wheel_up" else -WHEEL_STEP
             self.vol.setValue(max(0, min(MAX_VOLUME, self.vol.value() + step)))
 
+    def _start_mouse_hook(self):
+        if self._mouse_hook_tried:
+            return
+        self._mouse_hook_tried = True
+        hook = VideoMouseHook(self._mouse_accept, DOUBLE_CLICK_MS / 1000.0, self)
+        if hook.start():
+            hook.action.connect(self._on_mouse, Qt.QueuedConnection)
+            self._mouse_hook = hook
+
     def _on_mpv_mouse(self, name):
         """mpv'nin kendi tuş bağlamalarından gelen olay (yalnız fare kancası yoksa kullanılır)."""
         if self._mouse_hook is None:
@@ -1331,14 +1441,20 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.backend.osd(f"Altyazı: {label}")
         self._refresh_sub_icon()
 
+    def _open_sub_delay(self):
+        if not self.sub_panel.isVisible():
+            self.sub_panel.toggle()
+
     def _sub_delay(self, delta):
         if delta == 0:
             self.backend.set_sub_delay(0.0)
             self.backend.osd("Altyazı gecikmesi sıfırlandı")
+            self.sub_panel.refresh()
             return
         cur = round(self.backend.sub_delay() + delta, 2)
         self.backend.set_sub_delay(cur)
         self.backend.osd(f"Altyazı gecikmesi: {cur:+.1f} sn")
+        self.sub_panel.refresh()
 
     def _load_subtitle(self, path=None):
         if not self.source:
@@ -1454,6 +1570,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             return
         self._cancel_translation()
         self._tr_video = self.source
+        self._tr_pct = 0
         args = (external or stream, lang, self.backend.http_headers(),
                 None if external else audio.get("ff_index"), self.duration, self.cfg.get("stt_model"))
         if live:
@@ -1531,6 +1648,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self.status("Önce bir video aç.", 4000)
             return
         self._tr_video = self.source
+        self._tr_pct = 0
         stream = self.backend.prop("stream-open-filename") or self.backend.prop("path") or self.source
         headers = self.backend.http_headers()
         track = self._pick_sub_track(lang)
@@ -1607,13 +1725,17 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
                     # Son çare: ffprobe doğrudan video üzerinden tara
                     self.status("Altyazı akışları taranıyor (ffprobe)…")
 
-        self.status("Metin altyazısı çevriliyor…", persistent=True)
+        self.status(TR_WAIT_MSG, 5000)
         self.sub_service.start(stream, lang, sub_src=sub_src, headers=headers,
-                               sub_lang=sub_lang, sub_index=ff_index)
+                               sub_lang=sub_lang, sub_index=ff_index, position=self.position)
 
     def _cancel_translation(self):
-        self.toast.dismiss_message("Canlı altyazı yükleniyor…", "Metin altyazısı çevriliyor…")
+        self.toast.dismiss_message("Canlı altyazı yükleniyor…", TR_WAIT_MSG)
         self._tr_video = None
+        if self._partial_sub_id is not None:     # yarım kalan çeviriyi listeden kaldır
+            self.backend.command("sub-remove", self._partial_sub_id)
+            self._partial_sub_id = None
+            self._refresh_sub_icon()
         self._live_timer.stop()
         if self._live_sub_id is not None:
             selected = any(t["id"] == self._live_sub_id and t["selected"]
@@ -1629,20 +1751,38 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.btn_sub.setToolTip("Altyazı")
 
     def _on_tr_progress(self, pct, msg):
+        self._tr_pct = pct
         if self._tr_video:
             label = "Canlı çeviri" if self.sub_service.live else "Oto Çeviri"
             self.btn_sub.setToolTip(f"{label} · %{pct}\n{msg}")
+
+    def _show_translation_track(self, path, lang):
+        """Çeviri dosyasını ekler; zaten ekliyse yeniden okutur."""
+        title = f"Çeviri ({TR_TARGETS.get(lang, (lang.upper(),))[0]})"
+        if self._partial_sub_id is None:
+            ok = self.backend.add_subtitle(path, title, lang)
+        else:
+            ok = self.backend.command("sub-reload", self._partial_sub_id)
+        if ok:   # yeniden okuma parça numarasını değiştirebilir
+            ids = [t["id"] for t in self.backend.subtitle_tracks() if t["title"] == title]
+            self._partial_sub_id = ids[-1] if ids else None
+        self._refresh_sub_icon()
+        return ok
+
+    def _on_tr_partial(self, path, lang):
+        if self._tr_video and self._tr_video == self.source and os.path.exists(path):
+            self._show_translation_track(path, lang)
 
     def _on_tr_ready(self, path, lang):
         print(f"[Çeviri UI Tamamlandı] Altyazı hazır: {path} (Dil: {lang})", flush=True)
         # video bu sırada değişmiş ya da geçici dosya silinmiş olabilir
         if not self._tr_video or self._tr_video != self.source or not os.path.exists(path):
             return
-        name = TR_TARGETS.get(lang, (lang.upper(),))[0]
-        ok = self.backend.add_subtitle(path, f"Çeviri ({name})", lang)
+        ok = self._show_translation_track(path, lang)
+        self._partial_sub_id = None              # tamamlandı: iptalde artık kaldırılmaz
         self.btn_sub.setToolTip("Altyazı")
         self.status("Çeviri altyazısı yüklendi." if ok else "Çeviri altyazısı yüklenemedi.",
-                    4000, "info" if ok else "error", replaces="Metin altyazısı çevriliyor…")
+                    4000, "info" if ok else "error", replaces=TR_WAIT_MSG)
         self._refresh_sub_icon()
 
     def _on_tr_failed(self, msg):
@@ -1896,7 +2036,11 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _refresh_play_icon(self):
         kind = "pause" if self.state == "playing" else "play"
-        self.btn_play.setIcon(icon(kind, self._on_accent))
+        old = getattr(self, "_play_kind", None)
+        self._play_kind = kind
+        animate = old not in (None, kind) and effects.enabled(self.cfg, "fx_button_anim")
+        effects.swap_icon(self.btn_play, icon(old or kind, self._on_accent), icon(kind, self._on_accent),
+                          effects.duration(self.cfg, 280) if animate else 0)
 
     def _refresh_mute_icon(self):
         kind = "mute" if (self.muted or self.volume == 0) else "volume"
@@ -1953,6 +2097,23 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self._hud = h
         return self._hud
 
+    def _apply_panel_alpha(self):
+        """Kontrol paneli saydamlığı. Tam ekranda yüzen pencereye, pencere modunda yerel alt pencerelere uygulanır."""
+        alpha = 0.82 if self.cfg.get("controls_alpha") else 1.0
+        floating = self._hud is not None and self.controls.parent() is self._hud
+        if self._hud is not None:
+            self._hud.setProperty("fx_alpha", alpha)
+            self._hud.setWindowOpacity(alpha)
+        if not sys.platform.startswith("win"):
+            return
+        user32 = ctypes.windll.user32
+        # yüzerken saydamlığı pencere verir: panele ikinci kez uygulanmasın
+        for widget, value in ((self.controls, 1.0 if floating else alpha), (self.titlebar, alpha)):
+            hwnd = int(widget.winId())
+            style = user32.GetWindowLongW(hwnd, -20)                  # GWL_EXSTYLE
+            user32.SetWindowLongW(hwnd, -20, style | 0x80000)         # WS_EX_LAYERED
+            user32.SetLayeredWindowAttributes(hwnd, 0, int(255 * value), 2)   # LWA_ALPHA
+
     def _restyle_controls(self, floating):
         self.controls.setProperty("floating", floating)
         self.controls.style().unpolish(self.controls)
@@ -1979,6 +2140,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         # büyük blokta takkılmaz.
         self.controls.hide()
         self.titlebar.hide()
+        self._finish_list_anim()
         self.playlist_panel.hide()
         self.clip_panel.suspend()
         self._fs_hud_pending = True
@@ -1993,6 +2155,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._video_layers.removeWidget(self.controls)
         hud.layout().addWidget(self.controls)   # aynı pencereye bağlı kalan widget taşıma: yerel pencere oluşmaz
         self._restyle_controls(True)
+        self._apply_panel_alpha()
         self._controls_shown = False
         self._last_move = time.monotonic()
         self._last_cursor = QCursor.pos()
@@ -2015,6 +2178,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.controls.setMaximumWidth(16777215)
         self._restyle_controls(False)
         self._dock_window_controls()
+        self._apply_panel_alpha()
         self.controls.show()
         self._controls_shown = True
         self._last_move = time.monotonic()
@@ -2056,6 +2220,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             if visible:
                 self.titlebar.raise_()
                 self.controls.raise_()
+            self._update_sub_lift()
             return
         if visible:
             self._place_overlay()
@@ -2097,7 +2262,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         now = time.monotonic()
         moved = pos != self._last_cursor
         self._last_cursor = pos
-        keep = (self._over_hud(pos) or QApplication.activePopupWidget() is not None or self._seeking
+        over_panel = self.sub_panel.isVisible() and self.sub_panel.frameGeometry().contains(pos)
+        keep = (over_panel or self._over_hud(pos) or QApplication.activePopupWidget() is not None or self._seeking
                 or (self.clip_panel.wanted and not fs))   # klip çekmecesi açıkken çubuklar gizlenmesin
         if not fs:
             moved = moved and self.frameGeometry().contains(pos)   # pencere dışındaki hareket sayılmaz
@@ -2118,28 +2284,20 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _sub_target_pos(self):
         """mpv sub-pos (%): tam ekranda panel açıkken metnin alt kenarı panelin hemen üstünde, değilse ayardaki konum."""
         base = int(self.cfg.get("sub_pos"))
-        if not (self.isFullScreen() and self._controls_shown and self.cfg.get("sub_avoid_hud")):
+        if not (self._controls_shown and self.controls.isVisible() and self.cfg.get("sub_avoid_hud")):
             return base
-        try:
-            sg = self.screen().geometry()
-            if sg.height() <= 0:
-                return base
-            if self._hud is None:
-                return base
-            panel_top = (self._hud.geometry().top() - sg.top()) / sg.height()   # 0-1
-            dim = self.backend.prop("osd-dimensions", {}) or {}
-            oh = float(dim.get("h") or 0)
-            mt = float(dim.get("mt") or 0) / oh if oh else 0.0     # görüntünün üstündeki siyah şerit (oran)
-            mb = float(dim.get("mb") or 0) / oh if oh else 0.0     # görüntünün altındaki siyah şerit (oran)
-            span = max(0.2, 1.0 - mt - mb)                         # görüntünün yüksekliği (oran)
-            margin = SUB_MARGIN_Y / 720.0 * span
-            y_text = mt + span * base / 100.0 - margin             # metnin alt kenarı (ayardaki konumda)
-            y_limit = panel_top - SUB_HUD_GAP / sg.height()        # panelin üstü
-            if y_text <= y_limit:
-                return base                                       # zaten panelin üstünde: kaydırma
-            return int(max(0, min(base, round((y_limit - mt + margin) / span * 100))))
-        except Exception:
+        height = self.video.height()
+        if height <= 0:
             return base
+        # Hem pencerede hem tam ekranda: panelin üst kenarı, video alanının yüksekliğine oranla.
+        # mpv altyazıyı varsayılan olarak siyah şeritler dahil tüm video alanına göre yerleştirir.
+        panel_top = (self.controls.mapToGlobal(QPoint(0, 0)).y()
+                     - self.video.mapToGlobal(QPoint(0, 0)).y()) / height
+        margin = SUB_MARGIN_Y / 720.0
+        y_limit = panel_top - SUB_HUD_GAP / height
+        if base / 100.0 - margin <= y_limit:
+            return base
+        return int(max(0, min(base, (y_limit + margin) * 100)))
 
     def _set_sub_pos(self, v):
         if v != self._sub_pos_sent:
@@ -2152,7 +2310,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _update_sub_lift(self, animate=True):
         target = self._sub_target_pos()
         self._sub_anim.stop()
-        if animate and target != self._sub_pos_sent:
+        if animate and target != self._sub_pos_sent and effects.enabled(self.cfg, "fx_ui_anim"):
+            self._sub_anim.setDuration(effects.duration(self.cfg, SUB_ANIM_MS))
             self._sub_anim.setStartValue(float(self._sub_pos_sent))
             self._sub_anim.setEndValue(float(target))
             self._sub_anim.start()
@@ -2199,6 +2358,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         if self._hud is not None:
             self._hud.hide()
         self.toast.hide()
+        self.sub_panel.hide()
+        self.fx.shutdown()
         self.streams.shutdown()
         self.backend.shutdown()
         self.sub_service.cleanup_all()   # mpv kapandıktan sonra: çevrilmiş altyazı dosyaları artık kilitli değil

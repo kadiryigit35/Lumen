@@ -49,16 +49,22 @@ def _emitter(chan, events=None):
     return emit
 
 
-def main(argv=None):
+def main(argv=None, event_file=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    chan = _setup_channel()
-    event_file = os.environ.get(EVENT_FILE_ENV)
+    if argv[:1] == ["serve"]:          # kalıcı işçi: modeller bellekte kalır
+        _setup_channel()
+        from .server import serve
+        serve(argv[1], main)
+        return
+    chan = None if event_file else _setup_channel()
+    event_file = event_file or os.environ.get(EVENT_FILE_ENV)
     emit = _emitter(chan, Path(event_file) if event_file else None)
 
     ap = argparse.ArgumentParser(prog="lumen-worker")
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("translate")
     t.add_argument("--live-chunk", action="store_true")
+    t.add_argument("--start-ms", type=int, default=0)
     for a in ("src", "dst", "src-lang", "tgt-lang", "model-dir"):
         t.add_argument(f"--{a}", required=True)
     sub.add_parser("download")
@@ -82,7 +88,8 @@ def main(argv=None):
             from .pipeline import translate_file
             translate_file(args.src, args.dst, args.src_lang, args.tgt_lang, args.model_dir,
                            report=lambda pct, msg: emit(t="progress", pct=pct, msg=msg),
-                           live=args.live_chunk)
+                           live=args.live_chunk, start_ms=args.start_ms,
+                           partial=None if args.live_chunk else lambda: emit(t="partial"))
             emit(t="done", path=args.dst)
         elif args.cmd == "stt":
             from .stt import transcribe_to_srt

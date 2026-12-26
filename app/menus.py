@@ -1,9 +1,11 @@
 """Menüler: açma/son açılanlar, altyazı hızlı ayarları (sağ tık), 'Daha fazla'."""
 import os
 
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtWidgets import QProgressBar, QWidgetAction
 
 from . import resolver, subtitles
+from .i18n_widgets import QProgressBar
 from .subtrans.langs import TARGETS as TR_TARGETS
 
 ASPECTS = [("Otomatik", "-1"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9"), ("1:1", "1:1")]
@@ -21,6 +23,22 @@ def fmt_time(t):
 
 
 class MenusMixin:
+    def _add_translation_progress(self, menu):
+        """Çeviri sürerken menüde canlı ilerleme çubuğu (menü açıkken güncellenir)."""
+        if not self.sub_service.busy or self.sub_service.live:
+            return
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(self._tr_pct)
+        bar.setFormat("Çevriliyor %p%")
+        bar.setMinimumWidth(200)
+        timer = QTimer(bar)   # çubukla birlikte yok olur
+        timer.timeout.connect(lambda: bar.setValue(self._tr_pct))
+        timer.start(250)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(bar)
+        menu.addAction(action)
+
     def _add_translation_actions(self, menu):
         preferred = self.cfg.get("auto_tr_lang")
         for code in sorted(TR_TARGETS, key=lambda code: code != preferred):
@@ -29,6 +47,7 @@ class MenusMixin:
                 lambda _=False, c=code: self._request_translation(c))
         if self.sub_service.busy:
             menu.addSeparator()
+            self._add_translation_progress(menu)
             label = "Canlı çeviriyi durdur" if self.sub_service.live else "Çeviriyi iptal et"
             menu.addAction(label, self._cancel_translation)
 
@@ -96,13 +115,10 @@ class MenusMixin:
 
         tm = m.addMenu("Oto Çeviri (yerel / akış)")
         self._add_translation_actions(tm)
+        self._add_translation_progress(m)   # alt menüyü açmadan da görünsün
 
         m.addSeparator()
-        delay = self.backend.sub_delay()
-        m.addAction(f"Gecikme: {delay:+.1f} sn").setEnabled(False)
-        m.addAction("Daha erken göster\tZ", lambda: self._sub_delay(-0.1))
-        m.addAction("Daha geç göster\tX", lambda: self._sub_delay(+0.1))
-        m.addAction("Gecikmeyi sıfırla", lambda: self._sub_delay(0))
+        m.addAction(f"Gecikmeyi ayarla… ({self.backend.sub_delay():+.1f} sn)\tZ / X", self._open_sub_delay)
 
         m.addSeparator()
         self._choice_menu(m, "Boyut", "sub_size", subtitles.SIZES)
@@ -148,6 +164,7 @@ class MenusMixin:
         sm.addAction("Altyazı aç / kapat\tV", self._toggle_sub)
         sm.addAction("Sonraki altyazı parçası\tJ", self._cycle_sub)
         sm.addAction("Altyazı dosyası yükle…", self._load_subtitle)
+        sm.addAction("Gecikmeyi ayarla…\tZ / X", self._open_sub_delay)
         stracks = b.tracks("sub")
         if stracks:
             sm.addSeparator()

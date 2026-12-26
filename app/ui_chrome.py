@@ -7,6 +7,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .i18n import tr
+from .i18n_widgets import QLabel, QToolButton
 from .icons import icon
 
 GRIP = 5      # boyutlandırma şeridinin kalınlığı (px)
@@ -183,7 +185,7 @@ class Toast(QFrame):
             self.setProperty("level", level)
             self.style().unpolish(self)
             self.style().polish(self)
-        text = self._breakable(text)
+        text = self._breakable(tr(text))
         maxw = max(260, int(o.width() * 0.7))
         w = min(maxw, self.label.fontMetrics().horizontalAdvance(text) + 64)
         self.label.setText(text)

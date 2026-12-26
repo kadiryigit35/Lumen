@@ -50,13 +50,23 @@ from app.window import MainWindow  # noqa: E402
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Lumen")
+    from app import effects, i18n
+    from app.config import Config
+    i18n.set_language(Config().get("language"))   # ilk pencere oluşmadan önce
     if os.environ.get("LUMEN_PERF"):
         from app import perf
         perf.start(app)
     win = MainWindow()
-    win.show()
     if len(sys.argv) > 1:
+        win.show()
         win.open_source(sys.argv[1])
+    elif effects.enabled(win.cfg, "fx_splash"):
+        def reveal():
+            effects._fade(win, effects.duration(win.cfg, 220))   # önce saydam yap, sonra göster: parlama olmaz
+            win.show()
+        effects.Splash(win, win.cfg, win._accent, on_done=reveal)
+    else:
+        win.show()
     sys.exit(app.exec())
 
 

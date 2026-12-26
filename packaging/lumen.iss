@@ -32,11 +32,11 @@ ChangesAssociations=yes
 CloseApplications=yes
 
 [Languages]
-Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 
 [InstallDelete]
 Type: files; Name: "{app}\_internal\icuuc.dll"
@@ -51,6 +51,15 @@ Source: "{#BundleDir}\cuda\*"; DestDir: "{app}\cuda"; Flags: ignoreversion recur
 
 [INI]
 Filename: "{app}\installed.ini"; Section: "Lumen"; Key: "Installed"; String: "1"
+; secilen kurulum dili uygulamaya aktarilir (sessiz guncellemede kullanicinin secimi ezilmez)
+Filename: "{app}\installed.ini"; Section: "Lumen"; Key: "Language"; String: "{language}"; Check: not WizardSilent
+Filename: "{app}\installed.ini"; Section: "Lumen"; Key: "LanguageStamp"; String: "{code:LanguageStamp}"; Check: not WizardSilent
+
+[Code]
+function LanguageStamp(Param: String): String;
+begin
+  Result := GetDateTimeString('yyyymmddhhnnss', #0, #0);
+end;
 
 [UninstallDelete]
 Type: files; Name: "{app}\installed.ini"

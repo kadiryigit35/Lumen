@@ -4,18 +4,17 @@ import os
 import sys
 
 LABELS = {
-    "auto": "Otomatik (önerilen)",
-    "low": "Hafif — eski bilgisayarlar",
+    "auto": "Otomatik",
+    "low": "Hafif",
     "mid": "Dengeli",
-    "high": "Kaliteli — güçlü bilgisayarlar",
+    "high": "Kaliteli",
 }
 
 DESCRIPTIONS = {
-    "auto": "Bilgisayarın işlemci ve RAM miktarına bakıp profili kendisi seçer. Ekran kartı gücü ölçülemediği için "
-            "en fazla Dengeli seçilir; güçlü bir ekran kartın varsa Kaliteli'yi kendin seç.",
+    "auto": "Profil otomatik seçilir.",
     "low": "Hafifletilmiş çözümleme, basit ölçekleme, gerekirse kare atlayarak akıcılığı korur. "
            "Online videolar en fazla 480p (H.264 öncelikli).",
-    "mid": "Çoğu bilgisayar için denge. Online videolar en fazla 1080p (H.264 öncelikli).",
+    "mid": "Kalite ve hız dengesi. Online videolar en fazla 1080p (H.264 öncelikli).",
     "high": "Yüksek kaliteli ölçekleme, ekran yenilemesine eşleme, kare ara değerleme (akıcı hareket) "
             "ve renk bantlanması giderme. Online videolarda sınır yok.",
 }
@@ -85,7 +84,7 @@ def auto_profile():
         key = "low"
     else:
         key = "mid"
-    return key, f"Bu bilgisayar: {cpus} işlemci çekirdeği, {ram:.1f} GB RAM → {LABELS[key]}"
+    return key, ""    # bilgisayar özellikleri arayüzde gösterilmez
 
 
 def effective(profile_key):

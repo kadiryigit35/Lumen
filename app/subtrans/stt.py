@@ -26,6 +26,9 @@ MIN_FREE_VRAM_MB = {"base": 900, "small": 1600}     # bundan az boş VRAM varsa 
 MODEL_FILES = ("model.bin", "config.json", "tokenizer.json")
 MIN_BATCH_SECONDS = 30
 
+KEEP_LOADED = False   # kalıcı işçide (server.py) True: model parçalar arasında bellekte kalır
+_models: dict = {}
+
 
 # ------------------------------------------------------------------ model / donanım
 def whisper_dir(size: str) -> Path:
@@ -65,6 +68,8 @@ def pick_stt_device(choice: str = "auto"):
     """(device, compute_type, model_boyutu). CUDA + yeterli VRAM → GPU; yoksa CPU int8."""
     device, ctype = pick_device()       # CUDA DLL'lerini de kaydeder
     size = installed_model(choice, prefer_small=device == "cuda")
+    if (device, ctype, size) in _models:
+        return device, ctype, size      # zaten yüklü: boş VRAM'e bakıp CPU'ya düşme
     if device == "cuda" and size:
         need = MIN_FREE_VRAM_MB[size]
         free = _cuda_free_mb()
@@ -182,10 +187,15 @@ def transcribe_to_srt(audio, dst, choice, report, force_cpu=False, live_chunk=Fa
     def run(dev, ct, model_size, batch_size):
         capture = "GPU" if dev == "cuda" else "CPU"
         report(5, f"Ses tanıma modeli yükleniyor ({model_size} · {capture})…")
-        model = WhisperModel(_safe_path(whisper_dir(model_size)), device=dev, compute_type=ct)
+        model = _models.get((dev, ct, model_size))
+        if model is None:
+            _models.clear()
+            model = WhisperModel(_safe_path(whisper_dir(model_size)), device=dev, compute_type=ct)
+            if KEEP_LOADED:
+                _models[(dev, ct, model_size)] = model
         recognizer = model
         try:
-            options = dict(task="transcribe", beam_size=5 if dev == "cuda" else 1,
+            options = dict(task="transcribe", beam_size=5 if dev == "cuda" and not live_chunk else 1,
                            vad_filter=True, condition_on_previous_text=False)
             if batch_size > 1:
                 recognizer = BatchedInferencePipeline(model=model)
@@ -230,6 +240,7 @@ def transcribe_to_srt(audio, dst, choice, report, force_cpu=False, live_chunk=Fa
             cues, lang = run(dev, ct, model_size, batch)
             break
         except Exception as e:
+            _models.clear()
             failure = str(e)
             print(f"[STT] {dev}, batch={batch}: {failure}", flush=True)
     else:

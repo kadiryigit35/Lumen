@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import paths, resolver
+from .i18n import tr
+from .i18n_widgets import QFileDialog, QLabel, QMenu, QMessageBox, QPushButton, QToolButton
 from .icons import icon
 from .ui_chrome import LinkDialog, StyledDialog
 
@@ -201,7 +203,7 @@ class PlaylistEditDialog(StyledDialog):
         it.setToolTip(src)
         if not resolver.is_url(src) and not os.path.exists(src):   # taşınmış / silinmiş dosya: kırmızı
             it.setForeground(QBrush(QColor("#ef4444")))
-            it.setToolTip(f"Dosya bulunamadı:\n{src}")
+            it.setToolTip(tr(f"Dosya bulunamadı:\n{src}"))
         self.lst.addItem(it)
 
     def _add_files(self):
@@ -541,7 +543,7 @@ class PlaylistMixin:
                 info = f"{len(load(path)[1])} öğe"
             except (OSError, ValueError):
                 info = "okunamadı"
-            it = QListWidgetItem(self._cover_icon(path), f"{_trunc(name, 40)}\n{info}")
+            it = QListWidgetItem(self._cover_icon(path), f"{_trunc(name, 40)}\n{tr(info)}")
             it.setData(Qt.UserRole, str(path))
             it.setData(Qt.UserRole + 1, name)
             it.setToolTip(str(path))

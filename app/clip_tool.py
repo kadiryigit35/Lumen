@@ -26,7 +26,8 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import resolver
+from . import effects, resolver
+from .i18n_widgets import QCheckBox, QComboBox, QFileDialog, QLabel, QProgressBar, QPushButton, QToolButton
 from .icons import icon
 from .playlists import safe_name
 from .subtrans.probe import NOWIN
@@ -650,6 +651,12 @@ class ClipPanel(QFrame):
             self.show()                              # önce göster: QSS uygulansın, doğal yükseklik doğru ölçülsün
         self._open_h = self._natural_h()
         self._closing = not opening
+        cfg = self._owner.cfg
+        if not effects.enabled(cfg, "fx_panel_anim"):
+            self.setFixedHeight(self._open_h if opening else 0)
+            self._anim_done()
+            return
+        self._anim.setDuration(effects.duration(cfg, 180))
         if opening:
             start, end = (0 if was_hidden else self.height()), self._open_h
         else:

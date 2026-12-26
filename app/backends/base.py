@@ -2,6 +2,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QWidget
 
+from ..i18n import tr
 
 HINT = "Bir video sürükleyip bırak\n\nCtrl+O  dosya aç    ·    Ctrl+V  bağlantı yapıştır"
 
@@ -31,7 +32,7 @@ class NativeVideoWidget(QWidget):
         f = p.font()
         f.setPointSize(12 if self._message else 11)
         p.setFont(f)
-        p.drawText(self.rect(), Qt.AlignCenter, self._message or HINT)
+        p.drawText(self.rect(), Qt.AlignCenter, tr(self._message or HINT))
 
 
 class PlayerBackend(QObject):

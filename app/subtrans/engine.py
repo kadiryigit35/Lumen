@@ -72,6 +72,12 @@ def pick_device() -> tuple[str, str]:
     return "cpu", "int8"
 
 
+def cpu_threads() -> int:
+    """Fiziksel çekirdek sayısına yakın değer (CTranslate2 varsayılanı 4'te kalıyor)."""
+    n = os.cpu_count() or 4
+    return max(min(4, n), n // 2)
+
+
 class NllbEngine:
     def __init__(self, model_dir):
         self.model_dir = Path(model_dir)
@@ -88,12 +94,12 @@ class NllbEngine:
         device, ctype = pick_device()
         path = _safe_path(self.model_dir)
         try:
-            self._tr = ctranslate2.Translator(path, device=device, compute_type=ctype)
+            self._tr = ctranslate2.Translator(path, device=device, compute_type=ctype, intra_threads=cpu_threads())
         except Exception:
             if device == "cpu":
                 raise
             device = "cpu"          # CUDA yüklenemedi (DLL yok, VRAM yok…) -> CPU'ya düş
-            self._tr = ctranslate2.Translator(path, device="cpu", compute_type="int8")
+            self._tr = ctranslate2.Translator(path, device="cpu", compute_type="int8", intra_threads=cpu_threads())
         self.device = device
         self._sp = spm.SentencePieceProcessor()
         # dosyayı kendimiz okuyup bayt olarak veriyoruz (yol/kodlama sorunu yaşanmasın)
@@ -152,7 +158,8 @@ class NllbEngine:
                 self._tr.unload_model()
                 self._tr = None
                 self.device = "cpu"
-                self._tr = ctranslate2.Translator(_safe_path(self.model_dir), device="cpu", compute_type="int8")
+                self._tr = ctranslate2.Translator(_safe_path(self.model_dir), device="cpu", compute_type="int8",
+                                                  intra_threads=cpu_threads())
         out = []
         for r in res:
             toks = [t for t in r.hypotheses[0] if t not in _SPECIAL and not _LANG_TOKEN.match(t)]

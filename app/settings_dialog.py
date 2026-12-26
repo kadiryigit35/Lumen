@@ -1,18 +1,37 @@
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen,
+    QColor, QFont, QFontMetrics, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
 )
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialogButtonBox, QFontComboBox,
-    QFormLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QTabWidget,
-    QVBoxLayout, QWidget,
+    QFormLayout, QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QMessageBox, QProgressBar, QPushButton,
+    QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from . import profiles, subtitles
+import json
+import os
+import time
+
+from . import i18n, keys, paths, profiles, subtitles
+from .effects import FX_KEYS, in_snow_season
+from .i18n import tr
+from .i18n_widgets import QCheckBox, QComboBox, QLabel, QMessageBox, QProgressBar, QPushButton, QTabWidget
+from .modern import cardify, switch_class
 from .subtrans.langs import TARGETS
 from .subtrans.model_manager import SIZE_TEXT
-from .theme import ACCENTS, THEMES
+from .theme import ACCENTS, REGIONS, THEMES, parse_overrides
 from .ui_chrome import StyledDialog
+
+QCheckBox = switch_class(QCheckBox)   # bu penceredeki tüm onay kutuları açma/kapama anahtarı
+
+FX_LABELS = {
+    "fx_splash": "Açılış animasyonu",
+    "fx_ui_anim": "Genel arayüz animasyonları",
+    "fx_glow": "Düğme ışıltısı (glow)",
+    "fx_button_anim": "Düğme animasyonları (basma / dalga)",
+    "fx_panel_anim": "Panel animasyonları (liste, pencereler, klip çekmecesi)",
+    "fx_snow": "Kar animasyonları",
+}
 
 QUALITIES = [("Profile göre", "profile"), ("360p", "360"), ("480p", "480"),
              ("720p", "720"), ("1080p", "1080"), ("En yüksek", "max")]
@@ -31,9 +50,22 @@ STT_MODELS = [("Otomatik (kurulu modeller arasından seç)", "auto"),
 def _page():
     w = QWidget()
     lay = QVBoxLayout(w)
-    lay.setContentsMargins(16, 16, 16, 16)
+    lay.setContentsMargins(12, 12, 12, 12)
     lay.setSpacing(10)
     return w, lay
+
+
+def _columns():
+    """Yan yana iki sütunlu sekme: kaydırma gerekmeden sığsın."""
+    page, outer = _page()
+    row = QHBoxLayout()
+    row.setSpacing(12)
+    outer.addLayout(row)
+    left, right = QVBoxLayout(), QVBoxLayout()
+    for col in (left, right):
+        col.setSpacing(8)
+        row.addLayout(col, 1)
+    return page, left, right
 
 
 def _combo(items, current):
@@ -73,6 +105,7 @@ class SubtitlePreview(QWidget):
         bottom = self.height() * st["pos"] / 100.0 - 8
         top = bottom - total
         for i, line in enumerate(lines):
+            line = tr(line)
             w = fm.horizontalAdvance(line)
             x = (self.width() - w) / 2
             y = top + fm.height() * (i + 1) - fm.descent()
@@ -93,12 +126,17 @@ class SettingsDialog(StyledDialog):
     apply_requested = Signal()
 
     def __init__(self, parent, cfg, tab=None, model_service=None):
+        t0 = time.perf_counter()
         super().__init__(parent, "Tercihler")
-        self.setMinimumWidth(580)
+        self.setMinimumWidth(900)
+        self.cfg = cfg
         self.accent = cfg.get("accent")
+        QCheckBox.accent = self.accent
+        QCheckBox.animate = cfg.get("fx_ui_anim") and not cfg.get("fx_reduce_motion")
         self.model_service = model_service
 
         tabs = QTabWidget()
+        tabs.setUsesScrollButtons(False)
         self.body.addWidget(tabs)
 
         # ---- Performans
@@ -109,7 +147,6 @@ class SettingsDialog(StyledDialog):
         self.profile.currentIndexChanged.connect(self._update_profile_desc)
         lay.addWidget(self.profile)
         lay.addWidget(self.profile_desc)
-        lay.addWidget(QLabel(profiles.auto_profile()[1], wordWrap=True, objectName="muted"))
         self.hwdec = QCheckBox("Donanım çözümlemeyi kullan (ekran kartı)")
         self.hwdec.setChecked(cfg.get("hwdec"))
         lay.addWidget(self.hwdec)
@@ -126,13 +163,24 @@ class SettingsDialog(StyledDialog):
         tabs.addTab(page, "Performans")
         self._update_profile_desc()
 
-        # ---- Görünüm
-        page, lay = _page()
-        lay.addWidget(QLabel("Temel renkler", objectName="title"))
+        # ---- Görünüm (solda renkler, sağda efektler)
+        page, lay, fx_column = _columns()
+        lay.addWidget(QLabel("Dil", objectName="title"))
+        self.language = _combo(i18n.LANGUAGES, i18n.language())
+        for i, (native_name, _code) in enumerate(i18n.LANGUAGES):   # dil adları çevrilmez
+            self.language.setItemData(i, None, i18n.ITEM_ROLE)
+            self.language.setItemText(i, native_name)
+        self.language.currentIndexChanged.connect(self._on_language)
+        lay.addWidget(self.language)
+        lay.addSpacing(6)
+        lay.addWidget(QLabel("Renk modu", objectName="title"))
+        self.color_mode = _combo([("Basit", "simple"), ("Gelişmiş", "advanced")], cfg.get("color_mode"))
+        lay.addWidget(self.color_mode)
+        lay.addWidget(QLabel("Temel renkler"))
         self.theme = _combo([(n, n) for n in THEMES], cfg.get("theme"))
         lay.addWidget(self.theme)
         lay.addSpacing(6)
-        lay.addWidget(QLabel("Vurgu rengi", objectName="title"))
+        lay.addWidget(QLabel("Vurgu rengi"))
         row = QHBoxLayout()
         row.setSpacing(8)
         self._swatches = []
@@ -144,6 +192,57 @@ class SettingsDialog(StyledDialog):
         row.addStretch(1)
         lay.addLayout(row)
         lay.addWidget(QLabel("Renkler Tamam'a basınca uygulanır.", objectName="muted"))
+        self._adv = parse_overrides(cfg.get("colors_advanced"))
+        self.adv_box = QWidget()
+        grid = QGridLayout(self.adv_box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setVerticalSpacing(4)
+        self._region_btns = {}
+        for i, (key, label) in enumerate(REGIONS):
+            b = QPushButton()
+            b.clicked.connect(lambda _=False, k=key: self._pick_region(k))
+            self._region_btns[key] = b
+            grid.addWidget(QLabel(label), i // 2, i % 2 * 2)
+            grid.addWidget(b, i // 2, i % 2 * 2 + 1)
+        reset_regions = QPushButton("Bölge renklerini sıfırla")
+        reset_regions.clicked.connect(self._reset_regions)
+        grid.addWidget(reset_regions, (len(REGIONS) + 1) // 2, 0, 1, 4)
+        self._paint_regions()
+        lay.addWidget(self.adv_box)
+        self.adv_box.setVisible(cfg.get("color_mode") == "advanced")
+        self.color_mode.currentIndexChanged.connect(
+            lambda _: self.adv_box.setVisible(self.color_mode.currentData() == "advanced"))
+        # ---- Efektler (Görünüm sekmesinin sağ sütunu)
+        lay.addStretch(1)
+        lay = fx_column
+        lay.addWidget(QLabel("Efektler", objectName="title"))
+        self.fx = {}
+        self.fx_sliders = {}
+        for key in FX_KEYS:
+            box = QCheckBox(FX_LABELS[key])
+            box.setChecked(cfg.get(key))
+            if key == "fx_snow" and not in_snow_season():
+                box.setEnabled(False)      # values() kilitli kutuyu yazmaz: kayıtlı tercih korunur
+                box.hide()                 # mevsim dışı: ayar hiç görünmez
+            self.fx[key] = box
+            lay.addWidget(box)
+            if key == "fx_glow":
+                self._add_slider(lay, "fx_glow_strength", "Işıltı şiddeti", 0, 100)
+        self._add_slider(lay, "fx_anim_speed", "Animasyon hızı", 50, 200)
+        self.reduce_motion = QCheckBox("Hareketi azalt (tüm hareketli efektleri durdurur)")
+        self.reduce_motion.setChecked(cfg.get("fx_reduce_motion"))
+        lay.addWidget(self.reduce_motion)
+        plain = QPushButton("Mevcut Sade Görünüme Sıfırla / Tüm Efektleri Kapat")
+        plain.clicked.connect(self._plain_look)
+        lay.addWidget(plain)
+        lay.addSpacing(10)
+        lay.addWidget(QLabel("Saydamlık (kasarsa kapat)", objectName="title"))
+        self.controls_alpha = QCheckBox("Kontrol paneli yarı saydam")
+        self.controls_alpha.setChecked(cfg.get("controls_alpha"))
+        lay.addWidget(self.controls_alpha)
+        self.sub_panel_alpha = QCheckBox("Altyazı gecikme paneli yarı saydam")
+        self.sub_panel_alpha.setChecked(cfg.get("sub_panel_alpha"))
+        lay.addWidget(self.sub_panel_alpha)
         lay.addStretch(1)
         tabs.addTab(page, "Görünüm")
         self._sync_swatches()
@@ -161,12 +260,11 @@ class SettingsDialog(StyledDialog):
         self.sub_pos = _combo(subtitles.POSITIONS, cfg.get("sub_pos"))
         self.sub_font_default = QCheckBox("Varsayılan")
         self.sub_font_default.setChecked(not cfg.get("sub_font"))
-        self.sub_font = QFontComboBox()
-        if cfg.get("sub_font"):
-            self.sub_font.setCurrentFont(QFont(cfg.get("sub_font")))
-        self.sub_font.setEnabled(not self.sub_font_default.isChecked())
+        # yazı tipi listesi tüm sistem fontlarını tarar (yavaş): yalnızca Altyazı sekmesi açılınca kurulur
+        self.sub_font = None
         font_row = QHBoxLayout()
-        font_row.addWidget(self.sub_font, 1)
+        self._font_slot = QHBoxLayout()
+        font_row.addLayout(self._font_slot, 1)
         font_row.addWidget(self.sub_font_default)
         self.sub_bold = QCheckBox("Kalın yazı")
         self.sub_bold.setChecked(cfg.get("sub_bold"))
@@ -194,16 +292,17 @@ class SettingsDialog(StyledDialog):
                              "Türkçe karakterler bozuk görünüyorsa kodlamayı değiştir.",
                              wordWrap=True, objectName="muted"))
         tabs.addTab(page, "Altyazı")
+        subtitle_page = page
+        tabs.currentChanged.connect(lambda i: tabs.widget(i) is subtitle_page and self._load_fonts())
         for w in (self.sub_size, self.sub_color, self.sub_border, self.sub_pos):
             w.currentIndexChanged.connect(self._update_preview)
-        self.sub_font.currentFontChanged.connect(self._update_preview)
         for w in (self.sub_bold, self.sub_box, self.sub_font_default):
             w.toggled.connect(self._update_preview)
-        self.sub_font_default.toggled.connect(lambda on: self.sub_font.setEnabled(not on))
+        self.sub_font_default.toggled.connect(lambda on: self.sub_font and self.sub_font.setEnabled(not on))
         self._update_preview()
 
-        # ---- Davranış
-        page, lay = _page()
+        # ---- Davranış (solda oynatma, sağda fare hareketleri)
+        page, lay, mouse_column = _columns()
         lay.addWidget(QLabel("Kontrolleri otomatik gizle", objectName="title"))
         self.hide_delay = _combo(HIDE_DELAYS, cfg.get("hide_delay"))
         lay.addWidget(self.hide_delay)
@@ -226,10 +325,9 @@ class SettingsDialog(StyledDialog):
         self.notifications.setChecked(cfg.get("notifications"))
         lay.addWidget(self.notifications)
         lay.addStretch(1)
-        tabs.addTab(page, "Davranış")
 
         # ---- Hareketler (fare)
-        page, lay = _page()
+        lay = mouse_column
         lay.addWidget(QLabel("Fare ve tıklama hareketleri", objectName="title"))
         self.wheel_volume = QCheckBox("Fare tekerleği ile ses seviyesini değiştir")
         self.wheel_volume.setChecked(cfg.get("wheel_volume"))
@@ -251,7 +349,34 @@ class SettingsDialog(StyledDialog):
                              "Çift tıklama özelliklerinden biri açıkken tek tıklama çift tıklamayı ayırt etmek için kısa bir an bekler.",
                              wordWrap=True, objectName="muted"))
         lay.addStretch(1)
-        tabs.addTab(page, "Hareketler")
+        tabs.addTab(page, "Davranış")
+
+        # ---- Kısayollar
+        page, lay = _page()
+        lay.addWidget(QLabel("Kutuya tıkla ve yeni tuşa bas. Başka eylemde kullanılan tuş oradan kaldırılır.",
+                             wordWrap=True, objectName="muted"))
+        self.key_warning = QLabel(wordWrap=True)
+        self.key_warning.setStyleSheet("color:#e8a33d;")
+        self.key_warning.hide()
+        lay.addWidget(self.key_warning)
+        form = QGridLayout()
+        form.setHorizontalSpacing(10)
+        self.key_edits = {}
+        self._key_prev = {}   # uyarıda geri dönmek için kutudaki son geçerli tuş
+        rows = (len(keys.ACTIONS) + 2) // 3   # üç sütun: kaydırma gerekmez
+        for i, (default, label) in enumerate(keys.ACTIONS):
+            edit = QKeySequenceEdit(QKeySequence(keys.key_for(cfg, default)))
+            edit.setFixedWidth(100)
+            edit.editingFinished.connect(lambda d=default: self._on_key(d))
+            self.key_edits[default] = edit
+            self._key_prev[default] = edit.keySequence()
+            form.addWidget(QLabel(label), i % rows, i // rows * 2)
+            form.addWidget(edit, i % rows, i // rows * 2 + 1)
+        lay.addLayout(form)
+        reset_keys = QPushButton("Varsayılan kısayollara dön")
+        reset_keys.clicked.connect(self._reset_keys)
+        lay.addWidget(reset_keys)
+        tabs.addTab(page, "Kısayollar")
 
         # ---- Çeviri (NLLB-200 modeli: yalnızca isteyince indirilir)
         page, lay = _page()
@@ -306,8 +431,19 @@ class SettingsDialog(StyledDialog):
 
         if tab:
             for i in range(tabs.count()):
-                if tabs.tabText(i) == tab:
+                if tabs.tabText(i) == tr(tab):
                     tabs.setCurrentIndex(i)
+        if tabs.currentWidget() is subtitle_page:
+            self._load_fonts()
+
+        for i in range(tabs.count()):     # ayar gruplarını kartlara al (iki sütunlu sekmede her sütun ayrı)
+            outer = tabs.widget(i).layout()
+            row = outer.itemAt(0).layout()
+            if isinstance(row, QHBoxLayout) and row.count() == 2:
+                for j in range(2):
+                    cardify(row.itemAt(j).layout())
+            else:
+                cardify(outer)
 
         box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Apply)
         apply_button = box.button(QDialogButtonBox.Apply)
@@ -318,6 +454,17 @@ class SettingsDialog(StyledDialog):
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
         self.body.addWidget(box)
+        self._timing = [(time.perf_counter() - t0) * 1000, t0]
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if os.environ.get("LUMEN_PERF"):
+            QTimer.singleShot(0, self._log_open)    # ilk çizimden sonra
+
+    def _log_open(self):
+        built, t0 = self._timing
+        with open(paths.user_root() / "perf.log", "a", encoding="utf-8") as f:
+            f.write(f"ayarlar: kurulum {built:.0f} ms, ekrana gelene kadar {(time.perf_counter() - t0) * 1000:.0f} ms\n")
 
     # ---- çeviri modeli
     def _refresh_model_ui(self):
@@ -383,12 +530,63 @@ class SettingsDialog(StyledDialog):
                     pass
         super().done(r)
 
+    # ---- dil / efekt / bölge renkleri
+    def _on_language(self, _index):
+        code = self.language.currentData()
+        self.cfg.set("language", code)
+        i18n.set_language(code)      # anında uygulanır (İptal'den bağımsız)
+
+    def _add_slider(self, lay, key, label, low, high):
+        row = QHBoxLayout()
+        row.addWidget(QLabel(label))
+        s = QSlider(Qt.Horizontal)
+        s.setRange(low, high)
+        s.setValue(self.cfg.get(key))
+        row.addWidget(s, 1)
+        lay.addLayout(row)
+        self.fx_sliders[key] = s
+
+    def _plain_look(self):
+        for box in self.fx.values():
+            box.setChecked(False)
+        self.cfg.set("fx_snow", False)      # kilitliyken de "tümünü kapat" geçerli olsun
+        self.color_mode.setCurrentIndex(self.color_mode.findData("simple"))   # bölge renkleri saklanır
+        self.apply_requested.emit()
+
+    def _pick_region(self, key):
+        col = QColorDialog.getColor(QColor(self._adv.get(key, self.accent)), self)
+        if col.isValid():
+            self._adv[key] = col.name()
+            self._paint_regions()
+
+    def _reset_regions(self):
+        self._adv.clear()
+        self._paint_regions()
+
+    def _paint_regions(self):
+        for key, b in self._region_btns.items():
+            color = self._adv.get(key)
+            b.setText(color or "Seç…")
+            b.setStyleSheet(f"border:2px solid {color};" if color else "")
+
     # ---- yardımcılar
     def _update_profile_desc(self):
         self.profile_desc.setText(profiles.DESCRIPTIONS[self.profile.currentData()])
 
+    def _load_fonts(self):
+        if self.sub_font is not None:
+            return
+        self.sub_font = QFontComboBox()
+        if self.cfg.get("sub_font"):
+            self.sub_font.setCurrentFont(QFont(self.cfg.get("sub_font")))
+        self.sub_font.setEnabled(not self.sub_font_default.isChecked())
+        self.sub_font.currentFontChanged.connect(self._update_preview)
+        self._font_slot.addWidget(self.sub_font)
+
     def _font_family(self):
-        return "" if self.sub_font_default.isChecked() else self.sub_font.currentFont().family()
+        if self.sub_font_default.isChecked():
+            return ""
+        return self.sub_font.currentFont().family() if self.sub_font else self.cfg.get("sub_font")
 
     def _update_preview(self, *_):
         self.preview.set_style(
@@ -436,8 +634,52 @@ class SettingsDialog(StyledDialog):
             else:
                 b.setChecked(b.property("hex").lower() == self.accent.lower())
 
+    def _on_key(self, default):
+        edit = self.key_edits[default]
+        seq = edit.keySequence()
+        if seq.isEmpty():
+            return
+        first = QKeySequence(seq[0])   # tek tuş birleşimi: ardışık diziler alınmaz
+        if any(first == QKeySequence(k) for k in keys.RESERVED):
+            edit.setKeySequence(self._key_prev[default])
+            self._warn_key(f"“{first.toString()}” programa ayrılmış, atanamaz.")
+            return
+        edit.setKeySequence(first)
+        if first == self._key_prev[default]:
+            return      # tuş değişmedi: önceki uyarı ekranda kalsın
+        self._key_prev[default] = first
+        self.key_warning.hide()
+        labels = dict(keys.ACTIONS)
+        for other, e in self.key_edits.items():
+            if other != default and e.keySequence() == first:
+                e.clear()
+                self._key_prev[other] = QKeySequence()
+                self._warn_key(f"“{first.toString()}” tuşu kullanılıyordu: “{labels[other]}” eyleminden alındı.")
+
+    def _warn_key(self, text):
+        self.key_warning.setText(text)
+        self.key_warning.show()
+
+    def _reset_keys(self):
+        for default, edit in self.key_edits.items():
+            edit.setKeySequence(QKeySequence(default))
+            self._key_prev[default] = edit.keySequence()
+        self.key_warning.hide()
+
+    def _changed_keys(self):
+        current = {d: e.keySequence().toString() for d, e in self.key_edits.items()}
+        return {d: k for d, k in current.items() if QKeySequence(d).toString() != k}
+
     def values(self):
         return {
+            "keymap": json.dumps(self._changed_keys(), sort_keys=True),
+            "controls_alpha": self.controls_alpha.isChecked(),
+            "sub_panel_alpha": self.sub_panel_alpha.isChecked(),
+            **{key: box.isChecked() for key, box in self.fx.items() if box.isEnabled()},
+            **{key: s.value() for key, s in self.fx_sliders.items()},
+            "fx_reduce_motion": self.reduce_motion.isChecked(),
+            "color_mode": self.color_mode.currentData(),
+            "colors_advanced": json.dumps(self._adv, sort_keys=True),
             "profile": self.profile.currentData(),
             "online_quality": self.quality.currentData(),
             "hwdec": self.hwdec.isChecked(),

@@ -1,4 +1,6 @@
 """Tema: hazır temel renk setleri + vurgu rengi. QSS şablondan üretilir."""
+import json
+
 from PySide6.QtGui import QColor
 
 THEMES = {
@@ -82,13 +84,21 @@ QListWidget::item { padding:8px 10px; border-radius:6px; }
 QListWidget::item:selected { background:@accent_soft; color:@text; }
 QListWidget::item:hover:!selected { background:@surface2; }
 
-QScrollBar:vertical { background:transparent; width:8px; margin:0; }
-QScrollBar::handle:vertical { background:@hover; border-radius:4px; min-height:24px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }
+QScrollBar:vertical { background:transparent; width:6px; margin:2px 0; }
+QScrollBar:horizontal { background:transparent; height:6px; margin:0 2px; }
+QScrollBar::handle:vertical { background:@border; border-radius:3px; min-height:32px; }
+QScrollBar::handle:horizontal { background:@border; border-radius:3px; min-width:32px; }
+QScrollBar::handle:hover { background:@muted; }
+QScrollBar::handle:pressed { background:@accent; }
+QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; }
+QScrollBar::add-page, QScrollBar::sub-page { background:transparent; }
 
-QLabel#muted { color:@muted; }
-QLabel#title { font-weight:600; font-size:14px; }
+QFrame#card { background:@surface2; border:1px solid @border; border-radius:12px; }
+#card QComboBox, #card QPushButton, #card QLineEdit { background:@surface; }
+#card QPushButton:hover, #card QComboBox:hover { background:@hover; }
+
+QLabel#muted { color:@muted; font-size:12px; }
+QLabel#title { font-weight:700; font-size:14px; }
 QStatusBar { background:@bg; color:@muted; }
 QStatusBar::item { border:none; }
 QToolTip { background:@surface2; color:@text; border:1px solid @border; padding:4px; }
@@ -123,16 +133,45 @@ def _mix(a: str, b: str, r: float) -> str:
                   int(ca.blue() * r + cb.blue() * (1 - r))).name()
 
 
-def build_qss(theme_name: str, accent: str):
+# gelişmiş moddaki bölgeler: (anahtar, etiket). "subtitle" QSS'e değil mpv'ye uygulanır.
+REGIONS = [("titlebar", "Üst bar"), ("sidebar", "Kenar çubuğu"), ("panel", "Oynatıcı paneli"), ("bg", "Arka plan"),
+           ("button", "Düğmeler"), ("border", "Kenarlıklar"), ("active", "Aktif durumlar"), ("text", "Metin"),
+           ("accent", "Vurgu"), ("subtitle", "Altyazı rengi")]
+REGION_QSS = {
+    "titlebar": "#titlebar {{ background:{}; }}",
+    "sidebar": "#playlist {{ background:{}; }}",
+    "panel": '#controls, #controls[floating="true"], #clipPanel {{ background:{}; }}',
+    "button": "QPushButton, QComboBox {{ background:{}; }} QPushButton:checked {{ border-width:2px; }}",
+}
+
+
+def parse_overrides(raw: str) -> dict:
+    """Kayıtlı JSON'dan yalnızca bilinen bölge + geçerli renkleri al; bozuksa boş."""
+    try:
+        data = json.loads(raw or "{}")
+        keys = {k for k, _ in REGIONS}
+        return {k: v for k, v in data.items() if k in keys and isinstance(v, str) and QColor(v).isValid()}
+    except (ValueError, AttributeError):
+        return {}
+
+
+def build_qss(theme_name: str, accent: str, overrides: dict | None = None):
     """(qss, türetilmiş_renkler) döndürür."""
+    ov = overrides or {}
     t = dict(THEMES.get(theme_name, THEMES["Gece"]))
+    for key in ("bg", "border", "text"):
+        t[key] = ov.get(key, t[key])
+    accent = ov.get("accent", accent)
     c = QColor(accent)
     lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
     t["accent"] = c.name()
     t["accent_hover"] = c.lighter(115).name()
-    t["accent_soft"] = _mix(accent, t["surface2"], 0.30)
+    t["accent_soft"] = ov.get("active") or _mix(accent, t["surface2"], 0.30)
     t["on_accent"] = "#000000" if lum > 165 else "#ffffff"
     qss = TEMPLATE
     for key in sorted(t, key=len, reverse=True):  # @accent_hover, @accent'ten önce değişmeli
         qss = qss.replace("@" + key, t[key])
+    for key, rule in REGION_QSS.items():
+        if key in ov:
+            qss += "\n" + rule.format(ov[key])
     return qss, t
