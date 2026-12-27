@@ -137,6 +137,7 @@ class ClipSpec:
     quality: str
     mute: bool
     output: str
+    audio_only: bool = False           # müzik kırpma: yalnız kes, hız / kalite yok
 
 
 def probe_has_audio(spec: ClipSpec) -> bool:
@@ -172,6 +173,12 @@ def build_command(spec: ClipSpec, has_audio: bool) -> list:
     """Kırpma + hız + kalite için tek FFmpeg komutu."""
     length = spec.end - spec.start
     ext = Path(spec.output).suffix.lower()
+    if spec.audio_only:
+        # kapak resmi dışarıda (-vn), etiketler korunur. FLAC kopyada süre bilgisi bozuk kalıyor: kayıpsız yeniden kodla
+        codec = "flac" if ext == ".flac" else "copy"
+        return [shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-nostdin", "-y", "-v", "error", "-nostats",
+                "-progress", "pipe:1", "-ss", f"{spec.start:.3f}", "-t", f"{length:.3f}", "-i", spec.inputs[0],
+                "-map", "0:a:0", "-vn", "-c:a", codec, spec.output]
     use_audio = has_audio and not spec.mute
     audio_ref = "1:a:0" if len(spec.inputs) > 1 else "0:a:0"
 
@@ -451,6 +458,7 @@ class ClipPanel(QFrame):
         self.inputs, self._headers = [], []
         self.src = None
         self.wanted = False                 # kullanıcı açtı (tam ekranda geçici gizlenir)
+        self.audio_only = False
         self._worker = None
         self._out = ""
         self._duration = 0.0
@@ -513,7 +521,8 @@ class ClipPanel(QFrame):
         # --- hız / kalite / ses / kaydet
         opt = QHBoxLayout()
         opt.setSpacing(10)
-        opt.addWidget(QLabel("Hız", objectName="muted"))
+        self.lbl_speed = QLabel("Hız", objectName="muted")
+        opt.addWidget(self.lbl_speed)
         self.speed = QComboBox()
         for label, s in SPEED_CHOICES:
             self.speed.addItem(label, s)
@@ -522,7 +531,8 @@ class ClipPanel(QFrame):
         self.speed.setToolTip("Klibin hızı: normal, ağır çekim ya da hızlı çekim")
         opt.addWidget(self.speed)
         opt.addSpacing(6)
-        opt.addWidget(QLabel("Kalite", objectName="muted"))
+        self.lbl_quality = QLabel("Kalite", objectName="muted")
+        opt.addWidget(self.lbl_quality)
         self.quality = QComboBox()
         for i, (label, key, tip) in enumerate(QUALITIES):
             self.quality.addItem(label, key)
@@ -677,6 +687,13 @@ class ClipPanel(QFrame):
         self.timeline.set_duration(self._duration)
         self.lbl_total.setText(fmt_clock(self._duration))
         self.btn_download.setVisible(any(resolver.is_url(i) for i in self.inputs))
+        self.audio_only = o.kind == "audio"
+        for w in (self.lbl_speed, self.speed, self.lbl_quality, self.quality, self.mute):
+            w.setVisible(not self.audio_only)
+        self.speed.setCurrentIndex(0)
+        self.quality.setCurrentIndex(0 if self.audio_only else 2)
+        if self.audio_only:
+            self.mute.setChecked(False)
         self.btn_show.hide()
         self.bar.hide()
         self.wanted = True
@@ -725,6 +742,7 @@ class ClipPanel(QFrame):
     def _set_main_bar(self, visible):
         """Ana oynatıcının ilerleme çubuğunu (konum · çubuk · süre) göster / gizle."""
         o = self._owner
+        visible = visible and o.kind != "image"      # görselde zaman çubuğu hiç gösterilmez
         for w in (o.lbl_pos, o.seek, o.lbl_dur):
             w.setVisible(visible)
 
@@ -918,7 +936,7 @@ class ClipPanel(QFrame):
         if end - start < MIN_CLIP:
             raise ValueError("Bitiş, başlangıçtan en az 0,1 sn sonra olmalı.")
         return ClipSpec(self.inputs, self._headers, start, end, self._speed(), None,
-                        self.quality.currentData(), self.mute.isChecked(), output)
+                        self.quality.currentData(), self.mute.isChecked(), output, self.audio_only)
 
     def _default_output(self, start, end, quality, full=False):
         local = [i for i in self.inputs if not resolver.is_url(i)]
@@ -930,6 +948,8 @@ class ClipPanel(QFrame):
             if not folder.is_dir():
                 folder = Path.home()
             stem, src_ext = safe_name(self._owner.title_lbl.text()) or ("video" if full else "klip"), ""
+        if self.audio_only:                           # kaynakla aynı biçim
+            return folder / f"{stem[:60]}_klip_{int(start)}-{int(end)}{src_ext}", src_ext
         if full:                                      # tam indirme: yeniden kodlamadan, her akışı kabul eden mkv
             return folder / f"{stem[:80]}.mkv", ".mkv"
         if quality == "lossless":
@@ -969,10 +989,12 @@ class ClipPanel(QFrame):
             "Videoyu indir")
 
     def _save_and_run(self, default, ext, make_spec, title):
-        path, _ = QFileDialog.getSaveFileName(self, title, str(default), SAVE_FILTER)
+        allowed = {ext} if self.audio_only else OUT_EXTS
+        file_filter = f"Ses (*{ext})" if self.audio_only else SAVE_FILTER
+        path, _ = QFileDialog.getSaveFileName(self, title, str(default), file_filter)
         if not path:
             return
-        if Path(path).suffix.lower() not in OUT_EXTS:
+        if Path(path).suffix.lower() not in allowed:
             path += ext
         path = os.path.abspath(path)
         if any(os.path.normcase(os.path.abspath(i)) == os.path.normcase(path)
@@ -1060,6 +1082,9 @@ class ClipMixin:
             return
         if not self.source:
             self.status("Önce bir video aç.", 4000)
+            return
+        if self.kind == "image" or (self.kind == "audio" and resolver.is_url(self.source)):
+            self.status("Klip aracı bu dosyada kullanılamıyor.", 4000)
             return
         if self.duration <= 0:
             self.status("Canlı yayından / süresi bilinmeyen videodan klip alınamaz.", 5000, "warn")

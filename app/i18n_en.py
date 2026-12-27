@@ -9,8 +9,8 @@ Büyüt / Geri al¦Maximize / Restore
 Kapat¦Close
 Tıkla: kalan süreyi göster / toplam süreyi göster¦Click to switch between remaining and total time
 Oynat / Duraklat (Boşluk)¦Play / Pause (Space)
-Önceki video (PgUp)¦Previous video (PgUp)
-Sonraki video (PgDown)¦Next video (PgDown)
+Önceki dosya (PgUp)¦Previous file (PgUp)
+Sonraki dosya (PgDown)¦Next file (PgDown)
 Durdur¦Stop
 Karıştır (Shift+R)¦Shuffle (Shift+R)
 Tekrar (R)¦Repeat (R)
@@ -25,7 +25,7 @@ Tam ekran (F)¦Fullscreen (F)
 Sonraki: {}¦Next: {}
 Tekrar: kapalı¦Repeat: off
 Tekrar: tüm liste¦Repeat: whole list
-Tekrar: bu video¦Repeat: this video
+Tekrar: bu dosya¦Repeat: this file
 {} (R)¦{} (R)
 Karıştır: açık (Shift+R)¦Shuffle: on (Shift+R)
 Karıştır: kapalı (Shift+R)¦Shuffle: off (Shift+R)
@@ -36,6 +36,7 @@ Tüm dosyalar¦All files
 Altyazı¦Subtitles
 Görseller¦Images
 Video aç¦Open video
+Dosya aç¦Open file
 Listeye ekle¦Add to list
 Altyazı seç¦Choose subtitle
 Oynatma motoru (libmpv) bulunamadı.¦Playback engine (libmpv) not found.
@@ -69,8 +70,8 @@ Sıraya ekle¦Add to queue
 Sıradaki yap¦Play next
 Playliste ekle¦Add to playlist
 Listeden kaldır¦Remove from list
-Sırada / listede sonraki video yok.¦No next video in the queue or list.
-Listede önceki video yok.¦No previous video in the list.
+Sırada / listede sonraki dosya yok.¦No next file in the queue or list.
+Listede önceki dosya yok.¦No previous file in the list.
 çözme {} sn · dosyayı açma {} sn · ilk kare {} sn · toplam {} sn¦resolve {} s · open {} s · first frame {} s · total {} s
 Akış beklenmedik şekilde bitti¦Stream ended unexpectedly
 Bağlantı sorunu¦Connection problem
@@ -141,7 +142,7 @@ Ekran görüntüsü kaydedildi: {}¦Screenshot saved: {}
 Her zaman üstte: {}¦Always on top: {}
 Sessiz¦Muted
 Hız: {}×¦Speed: {}×
-Bir video sürükleyip bırak¦Drag and drop a video
+Bir medya dosyası sürükleyip bırak¦Drag and drop a media file
 Ctrl+O  dosya aç    ·    Ctrl+V  bağlantı yapıştır¦Ctrl+O  open file    ·    Ctrl+V  paste link
 Bildirimi kapat¦Dismiss notification
 Video bağlantısı:¦Video link:
@@ -156,8 +157,14 @@ Ton¦Hue
 Görüntü ayarları¦Picture settings
 Sıfırla¦Reset
 Medya bilgisi¦Media info
-Şu an oynatılan bir video yok (yükleme başarısız olduysa mpv hiçbir şey çözmemiştir).¦No video is playing (if loading failed, mpv decoded nothing).
-Şu an oynatılan bir video yok.¦No video is playing.
+Döndür (yalnızca görünüm)¦Rotate (view only)
+Sığdır / Gerçek boyut¦Fit / Actual size
+Medya bilgisi (I)¦Media info (I)
+Pencereye sığdır¦Fit to window
+Yakınlaştırma: %{}¦Zoom: {}%
+Gerçek boyut¦Actual size
+Şu an oynatılan bir medya yok (yükleme başarısız olduysa mpv hiçbir şey çözmemiştir).¦No media is playing (if loading failed, mpv decoded nothing).
+Şu an oynatılan bir medya yok.¦No media is playing.
 Başlık:  {}¦Title:  {}
 Kaynak:  {}¦Source:  {}
 Kapsayıcı:  {}¦Container:  {}
@@ -369,7 +376,27 @@ Küçük dosya¦Small file
 Normal (1×)¦Normal (1×)
 Ağır çekim — {}¦Slow motion — {}
 Hızlı çekim — {}¦Fast motion — {}
+Klip aracı bu dosyada kullanılamıyor.¦The clip tool can't be used on this file.
+Ses (*{})¦Audio (*{})
 Klip al¦Clip
+Şarkı sözlerini dışa aktar (SRT)…¦Export lyrics (SRT)…
+Şarkı sözleri¦Lyrics
+Zaman damgası¦Timestamps
+Cümle cümle¦By sentence
+3 kelimelik¦3 words
+2 kelimelik¦2 words
+Kelime kelime¦Word by word
+Sözler taslaktır; kaydetmeden önce kontrol et. Gruplamayı değiştirmek elle yaptığın düzeltmeleri sıfırlar.¦The lyrics are a draft; check them before saving. Changing the grouping discards your manual edits.
+SRT olarak kaydet…¦Save as SRT…
+SRT olarak kaydet¦Save as SRT
+Kaydedildi: {}¦Saved: {}
+Söz algılanamadı.¦No lyrics were detected.
+Sözler çıkarılıyor… {} / {}¦Extracting lyrics… {} / {}
+Uzun boşluklar yeniden dinleniyor…¦Checking long gaps for missed lyrics…
+Sözler çıkarıldı.¦Lyrics extracted.
+Bu özellik orta ve üstü bilgisayarlar içindir; işlem sürerken bilgisayar yavaşlayabilir. Şarkılarda sözler konuşmaya göre daha hatalı çıkar.¦This feature is meant for mid-range or better computers; your computer may slow down while it runs. Lyrics in songs come out less accurately than speech.
+Bu özellik için Whisper small modelini indirmeniz gerekiyor (yaklaşık 485 MB). Onaylıyor musunuz?¦This feature needs the Whisper small model (about 485 MB). Download it?
+Model indiriliyor. Bitince sözleri yeniden dışa aktar.¦Downloading the model. Export the lyrics again when it finishes.
 Kapat (K)¦Close (K)
 Başlangıç¦Start
 Bitiş¦End
@@ -466,9 +493,9 @@ Stilli (ASS/SSA) altyazılarda yazı stili dosyanın kendisinden gelir. Türkçe
 Kontrolleri otomatik gizle¦Auto-hide controls
 Fare bu kadar süre hareketsiz kalınca üst ve alt çubuklar kaybolur; fare kımıldayınca geri gelir.¦Top and bottom bars hide after the mouse is idle this long and return when it moves.
 Pencere modunda da gizle (kapalıysa yalnızca tam ekranda)¦Also hide in windowed mode (otherwise fullscreen only)
-Video bitince listedeki sonrakine geç¦Play the next item when a video ends
-Dosya açınca aynı klasördeki videoları listeye ekle¦When opening a file, add videos from the same folder
-Videoyu kaldığı yerden sürdür¦Resume where you left off
+Oynatma bitince listedeki sonrakine geç¦Play the next item when playback ends
+Dosya açınca aynı klasördeki aynı türden dosyaları listeye ekle¦When opening a file, add files of the same type from its folder
+Kaldığı yerden sürdür¦Resume where you left off
 Ekranın üstünde bildirim göster¦Show notifications at the top
 Davranış¦Behavior
 Fare ve tıklama hareketleri¦Mouse and click gestures
@@ -594,8 +621,8 @@ Geri sar¦Seek back
 30 sn ileri¦Forward 30 s
 Sesi artır¦Volume up
 Sesi azalt¦Volume down
-Önceki video¦Previous video
-Sonraki video¦Next video
+Önceki dosya¦Previous file
+Sonraki dosya¦Next file
 Tam ekran¦Fullscreen
 Oynatma listesi¦Playlist
 Tekrar modu¦Repeat mode
@@ -620,6 +647,10 @@ Klip aracı¦Clip tool
 Saydamlık (kasarsa kapat)¦Transparency (turn off if it lags)
 Kontrol paneli yarı saydam¦Semi-transparent control panel
 Altyazı gecikme paneli yarı saydam¦Semi-transparent subtitle delay panel
+Mini oynatıcı yarı saydam¦Semi-transparent mini player
+Mini oynatıcı¦Mini player
+Sabitle (her zaman üstte)¦Pin (always on top)
+Ana pencereye dön¦Back to main window
 Altyazı gecikmesi¦Subtitle delay
 {} / {}: ∓0.1 sn¦{} / {}: ∓0.1 s
 {} / {}: ∓0.5 sn¦{} / {}: ∓0.5 s

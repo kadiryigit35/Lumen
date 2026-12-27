@@ -26,11 +26,17 @@ def switch_class(base):
                 self._anim = QVariantAnimation(self)
                 self._anim.setDuration(150)
                 self._anim.valueChanged.connect(self._step)
+                self._anim.finished.connect(self.sync)   # bitince yine gerçek durumu izle
             start = self._knob if self._knob is not None else float(not on)
             self._anim.stop()
             self._anim.setStartValue(float(start))
             self._anim.setEndValue(float(on))
             self._anim.start()
+
+        def sync(self):
+            """Görünümü gerçek durumla eşitle."""
+            self._knob = None
+            self.update()
 
         def _step(self, v):
             self._knob = float(v)

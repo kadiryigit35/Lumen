@@ -74,11 +74,11 @@ class InfoDialog(StyledDialog):
     def refresh(self):
         media = self._b.media_info()
         if not media:
-            self.label.setText("Şu an oynatılan bir video yok (yükleme başarısız olduysa mpv hiçbir şey çözmemiştir).")
+            self.label.setText("Şu an oynatılan bir medya yok (yükleme başarısız olduysa mpv hiçbir şey çözmemiştir).")
             return
         rows = media + (self._extra() if self._extra else [])
         if not rows:
-            self.label.setText("Şu an oynatılan bir video yok.")
+            self.label.setText("Şu an oynatılan bir medya yok.")
             return
         self.label.setText("\n".join(f"{k}:  {v}" for k, v in rows))
 

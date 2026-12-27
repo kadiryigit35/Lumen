@@ -40,6 +40,7 @@ if sys.platform == "win32":
 
 # İkon (build.bat yoksa üretir). Uygulama içi ikonlar kodla çizildiği için başka statik dosya gerekmez.
 ICON = ROOT / "assets" / "lumen.ico"
+VERSION_INFO = ROOT / "packaging" / "version_info.txt"
 
 EXCLUDES = [
     # Gereksiz ağır kütüphaneler: bunlar pakete girerse yüzlerce MB / GB şişer
@@ -77,6 +78,7 @@ exe = EXE(
     name="Lumen",
     console=False,                      # pencereli uygulama (konsol yok)
     icon=str(ICON) if sys.platform == "win32" and ICON.exists() else None,
+    version=str(VERSION_INFO) if sys.platform == "win32" and VERSION_INFO.exists() else None,
     upx=False,                          # UPX Qt / ctranslate2 DLL'lerini bozabilir
     disable_windowed_traceback=False,
 )

@@ -3,10 +3,9 @@ import os
 import re
 from urllib.parse import urlparse
 
-DIRECT_EXT = {
-    ".mp4", ".m4v", ".webm", ".mkv", ".mov", ".avi", ".ts", ".flv", ".wmv",
-    ".m3u8", ".mpd", ".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".aac",
-}
+from .media import ALL_EXT
+
+DIRECT_EXT = ALL_EXT | {".m3u8", ".mpd"}
 
 
 def is_url(s: str) -> bool:

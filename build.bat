@@ -20,6 +20,7 @@ if not exist "%BUILD_PY%" (
 "%BUILD_PY%" -m pip install -q -r requirements-build.txt || exit /b 1
 
 "%BUILD_PY%" packaging\make_icon.py || exit /b 1
+"%BUILD_PY%" packaging\make_version_info.py || exit /b 1
 
 "%BUILD_PY%" -m PyInstaller --noconfirm --clean lumen.spec || exit /b 1
 

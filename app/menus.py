@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QProgressBar, QWidgetAction
 
 from . import resolver, subtitles
 from .i18n_widgets import QProgressBar
+from .lyrics import open_lyrics
 from .subtrans.langs import TARGETS as TR_TARGETS
 
 ASPECTS = [("Otomatik", "-1"), ("16:9", "16:9"), ("4:3", "4:3"), ("21:9", "21:9"), ("1:1", "1:1")]
@@ -214,6 +215,8 @@ class MenusMixin:
         m.addSeparator()
         m.addAction("Ekran görüntüsü al\tS", self._screenshot)
         m.addAction("Klip al / kırp…\tK", self._open_clip_tool)
+        if self.kind != "image" and self.source and not resolver.is_url(self.source):
+            m.addAction("Şarkı sözlerini dışa aktar (SRT)…", lambda: open_lyrics(self))
         top = m.addAction("Her zaman üstte\tT")
         top.setCheckable(True)
         top.setChecked(self._on_top)

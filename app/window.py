@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSlider, QSplitter, QStyle, QToolButton, QVBoxLayout,
 )
 
-from . import effects, i18n, paths, profiles, resolver, subtitles
+from . import effects, i18n, media, paths, profiles, resolver, subtitles
 from . import keys
 from .i18n_widgets import QComboBox, QFileDialog, QLabel, QMenu, QMessageBox, QPushButton, QToolButton
 from .backends.mpv_backend import DOUBLE_CLICK_MS, MpvBackend
@@ -24,8 +24,11 @@ from .clip_tool import ClipMixin, ClipPanel
 from .config import Config
 from .dialogs import AdjustDialog, InfoDialog
 from .icons import icon
+from .media import MEDIA_FILTER
 from .menus import MenusMixin, fmt_time
 from .menus import _short as _short_label
+from .mini import MiniPlayer
+from .modes import IMAGE_ONLY, IMAGE_SCALING, ModeMixin
 from .mousehook import VideoMouseHook, root_hwnd_at
 from .playback import PlayOrder
 from .playlists import PlaylistMixin
@@ -43,8 +46,6 @@ from .theme import build_qss, parse_overrides
 from .ui_chrome import GRIP, DragBar, LinkDialog, ResizeFrame, Toast, window_button
 
 APP_NAME = "Lumen"
-MEDIA_FILTER = ("Medya dosyaları (*.mp4 *.mkv *.webm *.avi *.mov *.m4v *.ts *.flv *.wmv "
-                "*.mp3 *.flac *.ogg *.wav *.m4a);;Tüm dosyalar (*)")
 SUB_FILTER = "Altyazı (*.srt *.ass *.ssa *.vtt *.sub);;Tüm dosyalar (*)"
 SPEEDS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0]
 SEEK_RANGE = 1000000    # ince çözünürlük: 10000'de 2 saatlik videoda adım ~0.7 sn idi (çubukta 1-2 sn kayma)
@@ -64,9 +65,7 @@ WHEEL_STEP = 5      # fare tekerleği bir tıkında ses değişimi (%)
 SUB_MARGIN_Y = 22   # mpv'nin varsayılan altıyazı alt boşluğu (720p ölçeğinde)
 SUB_HUD_GAP = 14    # altıyazı ile kontrol paneli arasındaki boşluk (px)
 SUB_ANIM_MS = 200   # altıyazının kayma süresi (ms)
-VIDEO_EXT = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".flv", ".wmv",
-             ".mpg", ".mpeg", ".3gp", ".ogv"}
-REPEAT_LABELS = {"off": "Tekrar: kapalı", "all": "Tekrar: tüm liste", "one": "Tekrar: bu video"}
+REPEAT_LABELS = {"off": "Tekrar: kapalı", "all": "Tekrar: tüm liste", "one": "Tekrar: bu dosya"}
 
 MPV_DOWNLOAD_URL = "https://github.com/shinchiro/mpv-winbuild-cmake/releases"
 # libmpv-2.dll'nin aranacağı klasör: .exe'de exe'nin yanı, geliştirmede proje kökü
@@ -118,10 +117,6 @@ def _friendly_error(msg: str) -> str:
                               "connection refused", "failed to resolve", "unreachable")):
         return "Bağlantı koptu ya da sunucuya ulaşılamıyor."
     return msg[:200]
-
-
-def natural_key(s: str):
-    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s.lower())]
 
 
 class SeekSlider(QSlider):
@@ -180,7 +175,7 @@ class ClickLabel(QLabel):
             self.clicked.emit()
 
 
-class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
+class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowFlag(Qt.FramelessWindowHint, True)  # sistem çerçevesi yok: kendi başlık çubuğumuz
@@ -197,6 +192,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.muted = False
         self.speed = 1.0
         self.source = None
+        self.kind = media.VIDEO
         self.position = 0.0
         self.duration = 0.0
         self.state = "idle"
@@ -232,6 +228,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._fs_hud_pending = False    # tam ekrana geçildi, yüzen pencere henüz bağlanmadı
         self._seek_t0 = 0.0
         self._aspect, self._rot, self._fill, self._on_top = "-1", 0, False, False
+        self._zoom = 0.0                # görselde tekerlekle yakınlaştırma (mpv video-zoom)
+        self._pan = (0.0, 0.0)          # yakınlaştırılmış görselin sürükleme konumu (mpv video-pan-x/y)
         self._adjust_dlg = self._info_dlg = None
         self._list_wanted = False
         self._was_maximized = False
@@ -254,6 +252,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._build_ui()
         self.toast = Toast(self)
         self.sub_panel = SubDelayPanel(self)
+        self.mini = MiniPlayer(self, SeekSlider)
         self._build_shortcuts()
         b = self.backend
         b.position_changed.connect(self._on_position)
@@ -353,6 +352,9 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         key = self.cfg.get("profile")
         self.backend.fast_start = self.cfg.get("fast_start")
         self.backend.apply_profile(key, self.cfg.get("online_quality"), self.cfg.get("hwdec"))
+        if self.kind == media.IMAGE:
+            for name, value in IMAGE_SCALING.items():
+                self.backend.set_prop(name, value)
         if announce:
             self.status(f"Profil: {profiles.LABELS[profiles.effective(key)]}", 3500)
 
@@ -581,16 +583,22 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
         br = QHBoxLayout()
         br.setSpacing(4)
+        # görsel modunda solda "3 / 24 · ad" (modes.py)
+        self.img_label = QLabel("", objectName="muted")
+        self.img_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        br.addWidget(self.img_label)
+        self._controls_row = br
         self.btn_play = self._tool("play", "Oynat / Duraklat (Boşluk)", self._toggle_play, "play", 24)
-        br.addWidget(self._tool("prev", "Önceki video (PgUp)", self._prev))
+        br.addWidget(self._tool("prev", "Önceki dosya (PgUp)", self._prev))
         self.btn_back = self._tool("back", "", lambda: self._seek_step(-1))
         br.addWidget(self.btn_back)
         br.addWidget(self.btn_play)
         self.btn_fwd = self._tool("fwd", "", lambda: self._seek_step(1))
         br.addWidget(self.btn_fwd)
         self._refresh_seek_tips()
-        br.addWidget(self._tool("next", "Sonraki video (PgDown)", self._next))
-        br.addWidget(self._tool("stop", "Durdur", self._stop))
+        br.addWidget(self._tool("next", "Sonraki dosya (PgDown)", self._next))
+        self.btn_stop = self._tool("stop", "Durdur", self._stop)
+        br.addWidget(self.btn_stop)
         br.addSpacing(8)
         self.btn_shuffle = self._plain_tool("Karıştır (Shift+R)", self._toggle_shuffle)
         self.btn_repeat = self._plain_tool("Tekrar (R)", self._cycle_repeat)
@@ -619,7 +627,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
         self.more_menu = QMenu(self)
         self.more_menu.aboutToShow.connect(self._rebuild_more_menu)
-        br.addWidget(self._menu_tool("more", "Daha fazla: ses, görüntü, bölümler, ekran görüntüsü…", self.more_menu))
+        self.btn_more = self._menu_tool("more", "Daha fazla: ses, görüntü, bölümler, ekran görüntüsü…", self.more_menu)
+        br.addWidget(self.btn_more)
 
         self.btn_mute = self._tool("volume", "Sessiz (M)", self._toggle_mute)
         self.vol = QSlider(Qt.Horizontal)
@@ -629,6 +638,14 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.vol.valueChanged.connect(self._set_volume)
         br.addWidget(self.btn_mute)
         br.addWidget(self.vol)
+        self.btn_rotate = self._tool("rotate", "Döndür (yalnızca görünüm)", self._rotate)
+        self.btn_fit = self._tool("fit", "Sığdır / Gerçek boyut", self._toggle_fit)
+        self.btn_info = self._tool("info", "Medya bilgisi (I)", self._open_info)
+        self.btn_mini = self._tool("mini", "Mini oynatıcı", self._open_mini)
+        for w in (self.btn_mini, self.btn_rotate, self.btn_fit, self.btn_info):
+            br.addWidget(w)
+        for name in IMAGE_ONLY:
+            getattr(self, name).hide()
         br.addWidget(self._tool("fullscreen", "Tam ekran (F)", self._toggle_fullscreen))
         cl.addLayout(br)
         self.controls.setAttribute(Qt.WA_NativeWindow)
@@ -653,6 +670,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _set_title(self, text):
         self.title_lbl.setText(text)
+        if self.video.shows_audio:
+            self.video.set_audio(text, self._accent)
         self.setWindowTitle(f"{text} — {APP_NAME}")
         self.now_playing_lbl.setText(f"Şimdi çalıyor: {text[:35]}" if self.source else "")
         self.now_playing_lbl.setToolTip(text if self.source else "")
@@ -724,6 +743,13 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _apply_keys(self):
         for default, shortcut in self._shortcuts.items():
             shortcut.setKey(QKeySequence(keys.key_for(self.cfg, default)))
+
+    def _open_mini(self):
+        if self.isFullScreen():
+            self._exit_fullscreen()
+        self.toast.hide()
+        self.sub_panel.hide()
+        self.mini.open()
 
     # ------------------------------------------------------------ pencere durumu
     def _toggle_max(self):
@@ -804,7 +830,9 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             if row >= 0:
                 self.playlist.setCurrentRow(row)
         self._mark_current()
+        self.video.set_audio(self._display_name(src) if media.kind_of(src) == media.AUDIO else None, self._accent)
         self._set_title(self._display_name(src))
+        self._apply_mode(media.kind_of(src) or media.VIDEO)
         self.position, self.duration = 0.0, 0.0
         self._seek_target = None
         self._update_time_ui()
@@ -921,7 +949,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self.status("Panoda geçerli bir bağlantı ya da dosya yolu yok.", 4000)
 
     def _open_file_dialog(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Video aç", "", MEDIA_FILTER)
+        files, _ = QFileDialog.getOpenFileNames(self, "Dosya aç", "", MEDIA_FILTER)
         if files:
             self.open_source(files[0])
             for f in files[1:]:
@@ -986,7 +1014,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             it.setForeground(QBrush(QColor(self._accent if cur else self._text_color)))
 
     def _fill_playlist_for(self, src):
-        """Yerel dosya açıldıysa aynı klasördeki diğer videoları listeye ekler."""
+        """Yerel dosya açıldıysa aynı klasördeki aynı türden (video / ses / görsel) dosyaları listeye ekler."""
         if resolver.is_url(src):
             self._add_to_playlist(src)
             return
@@ -1000,28 +1028,14 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             return
         src = os.path.abspath(os.path.expanduser(src))
         folder = os.path.dirname(src)
-        try:
-            names = [n for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in VIDEO_EXT]
-        except OSError:
-            names = []
-        names.sort(key=natural_key)
         self.playlist.setUpdatesEnabled(False)   # toplu eklemede ara çizim yapma
         try:
             self.playlist.clear()
-            seen = set()
-            for n in names:
-                key = os.path.normcase(n)
-                if key not in seen:
-                    seen.add(key)
-                    self._append_playlist_item(os.path.join(folder, n))
-            if os.path.normcase(os.path.basename(src)) not in seen:
-                self._append_playlist_item(src)
+            for path in media.siblings(src):
+                self._append_playlist_item(path)
         finally:
             self.playlist.setUpdatesEnabled(True)
         self._set_context(f"Klasör: {os.path.basename(folder) or folder}")
-        if self.playlist.count() > 1 and not self.btn_list.isChecked() and not self.isFullScreen():
-            self.btn_list.setChecked(True)
-            self._toggle_playlist()
 
     def _playlist_menu(self, pos):
         it = self.playlist.itemAt(pos)
@@ -1114,7 +1128,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _apply_repeat(self):
         # tek video tekrarını mpv'nin kendisi yapar (yeniden yükleme yok, kesintisiz)
-        self.backend.set_prop("loop-file", "inf" if self.order.repeat == "one" else "no")
+        loop = self.order.repeat == "one" or self.kind == media.IMAGE   # hareketli GIF dönsün, sonrakine atlamasın
+        self.backend.set_prop("loop-file", "inf" if loop else "no")
 
     def _cycle_repeat(self):
         modes = ["off", "all", "one"]
@@ -1138,10 +1153,10 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         if nxt:
             self.open_source(nxt, add=False, resume=False, record=False, queued=queued)
         else:
-            self.status("Sırada / listede sonraki video yok.", 3000)
+            self.status("Sırada / listede sonraki dosya yok.", 3000)
 
     def _prev(self):
-        if self.position > 5:  # önce başa sar
+        if self.position > 5 and self.kind != media.IMAGE:  # önce başa sar (uzun GIF'te doğrudan öncekine)
             self._do_seek(0.0)
             return
         if not self._play_history(self._played, self._backtracked):
@@ -1150,7 +1165,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
                 self.open_source(prv, add=False, resume=False, record=False,
                                  history=(prv, False, prv))
             else:
-                self.status("Listede önceki video yok.", 3000)
+                self.status("Listede önceki dosya yok.", 3000)
 
     def _playback_entry(self):
         return self.source, self._from_queue, self._ctx_current
@@ -1196,6 +1211,12 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self._ytdl_fallback = False
             self._mpv_ytdl_pref = True   # yedek başarılı: bundan sonra YouTube'da doğrudan mpv'nin yt-dlp'si
         self.backend.message(None)
+        # uzantı yanıltabilir (yalnız ses içeren mp4, bağlantılar): kesin karar parça listesinden
+        has_video = bool(self.backend.tracks("video"))
+        self.video.set_audio(None if has_video else self.title_lbl.text(), self._accent)
+        kind = (media.kind_of(self.source or "") or media.VIDEO) if has_video else media.AUDIO
+        if kind != self.kind:
+            self._apply_mode(kind)
         if self._status_text in ("Yükleniyor…", "Bağlantı çözülüyor…") or self._status_text.endswith("yenileniyor…"):
             self.status("")
         self._refresh_sub_icon()
@@ -1333,6 +1354,9 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         """Video penceresindeki fare olayları (mpv'den gelir). Hareketler Tercihler > Hareketler'den ayarlanır."""
         self._reclaim_focus()
         if name == "click":
+            if self.kind == media.IMAGE and self.state != "idle":
+                self._start_pan()                         # görselde basılı tutup sürükle
+                return
             if not self.cfg.get("click_play"):
                 return
             if self._double_click_actions():
@@ -1344,6 +1368,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self._on_double_click()
         elif name == "mid":
             self._toggle_mute()
+        elif name in ("wheel_up", "wheel_down") and self.kind == media.IMAGE:
+            self._zoom_step(1 if name == "wheel_up" else -1)
         elif name in ("wheel_up", "wheel_down") and self.cfg.get("wheel_volume"):
             step = WHEEL_STEP if name == "wheel_up" else -WHEEL_STEP
             self.vol.setValue(max(0, min(MAX_VOLUME, self.vol.value() + step)))
@@ -1358,7 +1384,11 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self._mouse_hook = hook
 
     def _on_mpv_mouse(self, name):
-        """mpv'nin kendi tuş bağlamalarından gelen olay (yalnız fare kancası yoksa kullanılır)."""
+        """mpv'nin kendi tuş bağlamalarından gelen olay (ana pencerede yalnız fare kancası yoksa kullanılır)."""
+        if self.mini.isVisible():       # mini penceredeki video: çift tıklama ana pencereye döner
+            if name == "dblclick":
+                self.mini.restore()
+            return
         if self._mouse_hook is None:
             self._on_mouse(name)
 
@@ -2023,6 +2053,9 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.btn_fwd.setToolTip(f"{seconds} sn ileri (→)")
 
     def _seek_step(self, direction):
+        if self.kind == media.IMAGE:          # görselde ok tuşları: önceki / sonraki
+            self._prev() if direction < 0 else self._next()
+            return
         seconds = self.cfg.get("dbl_seek_secs")
         arrow = "«" if direction < 0 else "»"
         self._seek_rel(direction * seconds, f"{arrow} {seconds} sn")
@@ -2047,6 +2080,8 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.btn_mute.setIcon(icon(kind, self._text_color))
 
     def _toggle_play(self):
+        if self.kind == media.IMAGE and self.state != "idle":
+            return
         if self.state == "idle" and self.source:
             self._start(self.source, 0.0)
         else:
@@ -2056,6 +2091,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._save_resume()
         self._pending_src = None
         self.backend.stop()
+        self.video.set_audio(None)
         self.backend.message(None)
         self.status("")
         self.position = 0.0
@@ -2269,6 +2305,7 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             moved = moved and self.frameGeometry().contains(pos)   # pencere dışındaki hareket sayılmaz
             # ayar/diğer pencere açıkken ya da hiçbir şey açık değilken çubuklar gizlenmesin
             keep = keep or QApplication.activeModalWidget() is not None or not self.source
+            keep = keep or self.kind == media.AUDIO   # müzikte gizlenecek bir görüntü yok
         if moved or keep:
             self._last_move = now
             self._set_controls_visible(True)
@@ -2359,6 +2396,9 @@ class MainWindow(MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self._hud.hide()
         self.toast.hide()
         self.sub_panel.hide()
+        if getattr(self, "_lyrics_dlg", None):
+            self._lyrics_dlg.cancel()      # süren söz çıkarma süreci arkada kalmasın
+        self.mini.hide()
         self.fx.shutdown()
         self.streams.shutdown()
         self.backend.shutdown()

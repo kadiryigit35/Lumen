@@ -2,7 +2,7 @@
 
 # 🎬 Lumen
 
-**Hafif ve ayarlanabilir video oynatıcı**
+**Hafif ve ayarlanabilir medya oynatıcı**
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2B%20%7C%20Linux-blue)
 ![Python](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
@@ -17,6 +17,9 @@ değiştirilebilir renkler ve sade arayüz.
 ## ✨ Öne çıkanlar
 
 - ⚡ **Performans profilleri:** Hafif, Dengeli, Kaliteli veya Otomatik
+- 🎵 **Video, ses ve görsel:** arayüz açılan dosyanın türüne göre değişir
+- 🎛️ **Mini oynatıcı** ile müzik kontrollerini veya videoyu küçük bir pencerede tutabilirsin.
+- 📝 **Şarkı sözü çıkarma:** yerel dosyalardan Whisper ile SRT (cümle veya 1-3 kelimelik)
 - 🌐 **Online video:** YouTube vb. linkler yt-dlp ile uygulama içinde açılır
 - 🗣️ **Oto Çeviri:** NLLB-200 ve Whisper ile altyazı veya sesten çeviri
 - ✂️ **Klip aracı:** kırpma, hız ve kalite seçimi tek adımda
@@ -33,6 +36,11 @@ Kurulum dosyasıyla Python veya `libmpv-2.dll` kurman gerekmez. Çeviri modeller
 (**Tercihler → Çeviri**) ayrıca indirilir. YouTube bağlantıları için Deno gerekir: `winget install DenoLand.Deno`
 
 ## Kurulum (kaynak koddan)
+
+Windows'ta Python 3.11 (64 bit) ile test edildi. Aşağıdaki komutları yeni bir sanal ortamda çalıştır.
+Önce işletim sistemine uygun mpv kitaplığını kur. Klip oluşturma, şarkı sözü çıkarma ve
+altyazı işlemleri için FFmpeg ve FFprobe araçlarını PATH'e veya proje kökündeki `tools` klasörüne ekle.
+
 ```bash
 pip install -r requirements.txt
 python main.py                      # boş açılır
@@ -70,6 +78,11 @@ Inno Setup 6 kuruluysa proje kökünde `build-installer.bat` çalıştır. Kurul
 
 Kurulan sürüm modelleri, ayarları ve oynatma listelerini `%LOCALAPPDATA%\Lumen` altında tutar.
 
+Kurulum, desteklenen dosya türleri için Lumen'i Windows'un **Birlikte aç** listesine ekler.
+Mevcut varsayılanların korunur. Örneğin MP3 veya JPG dosyalarını çift tıklayarak Lumen'de açmak için
+kurulumun son ekranındaki Windows ayarları seçeneğini işaretle veya **Ayarlar → Uygulamalar →
+Varsayılan uygulamalar** bölümünde ilgili uzantı için Lumen'i seç. Taşınabilir sürüm bu kaydı yapmaz.
+
 ## Linux Mint'te paketleme
 
 `ffmpeg`, `python3-venv`, `libxcb-cursor0` ve Mint sürümünde bulunan `libmpv2` veya `libmpv1` paketini kur.
@@ -83,6 +96,24 @@ python3 -m venv .venv-linux
 ```
 
 `dist/Lumen` klasörünü bütün olarak dağıt. Hedef makinede mpv kitaplığı, FFmpeg ve X11 ya da XWayland gerekir.
+
+## Desteklenen dosyalar
+| Tür | Uzantılar |
+|---|---|
+| **Video** | mp4, mkv, webm, avi, mov, m4v, ts, flv, wmv, mpg, mpeg, 3gp, ogv |
+| **Ses** | mp3, flac, ogg, opus, wav, m4a, aac, wma |
+| **Görsel** | jpg, jpeg, png, webp, bmp, gif |
+
+Bir dosya açınca aynı klasördeki aynı türden dosyalar sıraya eklenir (Tercihler'den kapatılabilir).
+
+**Görsellerde:** tekerlekle yakınlaştır, basılı tutup sürükle (sürükleme yalnız Windows'ta), döndür,
+sığdır / gerçek boyut. ←/→ önceki ve sonraki görsele geçer.
+
+**Şarkı sözleri** için yerel bir ses veya video açıp **⋯ → Şarkı sözlerini dışa aktar (SRT)** seç.
+Lumen seçili ses parçasını kullanır. Kuruluysa Whisper small, aksi halde base çalışır.
+İlk taramada en az 10 saniye boş kalan yerler kısa parçalar halinde tekrar işlenir.
+Kelime zamanları eksikse metni korumak için ilgili cümle bütün olarak gösterilebilir.
+Sonuç bir taslaktır. Özellikle vokalin müziğe karıştığı bölümlerde hatalar, tekrarlar veya boşluklar kalabilir.
 
 ## Performans profilleri (Tercihler → Performans)
 | Profil | Ne yapar |
@@ -107,16 +138,19 @@ Pencere kenarlarından ve köşelerinden boyutlandırılır. Tercihler ve bağla
 (dosya seçme pencereleri işletim sisteminin kendi penceresidir).
 
 ## Tercihler
-Temel renkler (Gece, AMOLED, Antrasit, Açık), vurgu rengi (hazır renkler + özel), tam ekranda kontrolleri
-gizleme süresi, otomatik sonraki video, klasördeki videoları listeye ekleme.
+Temel renkler (Gece, Koyu, Gri, Açık), vurgu rengi (hazır renkler + özel), tam ekranda kontrolleri
+gizleme süresi, otomatik sonraki dosya, klasördeki aynı türden dosyaları listeye ekleme.
 
 ## Oynatma listesi ve modlar
-- **Karıştır** (Shift+R) ve **Tekrar** (R: kapalı → tüm liste → tek video). Tek video tekrarını mpv kendisi yapar (kesintisiz).
-- Listede çalan video kalın ve vurgulu görünür; sürükleyerek sıralanır; sağ tık: Şimdi çal / Sıradaki yap / Kaldır.
-- **Kaldığı yerden devam**: yarım bıraktığın videoyu tekrar açınca kaldığın saniyeden başlar. **Son açılanlar** Aç menüsünde.
 
-## Videoyu kontrol etme
-Videoya **tek tıkla** oynat/duraklat, **çift tıkla** tam ekran, **tekerlekle** ses (%130'a kadar), **orta tıkla** sessiz.
+- **Shift+R** ile karıştırmayı açıp kapatabilirsin. **R** ile tekrar modları arasında geçiş yapabilirsin (kapalı → tüm liste → tek dosya).
+- Açık dosya listede kalın ve vurgulu görünür. Dosyaları sürükleyerek sıralayabilir, sağ tıklayarak **Şimdi çal**, **Sıradaki yap** veya **Kaldır** seçeneklerini kullanabilirsin.
+- **Kaldığı yerden devam** özelliği videolarda ve en az 10 dakika süren ses dosyalarında çalışır. Daha kısa ses dosyaları baştan çalar. **Son açılanlar** listesine **Aç** menüsünden ulaşabilirsin.
+
+## Oynatma kontrolleri
+
+Video veya ses oynatırken **tek tıkla** oynatabilir ya da duraklatabilir, **çift tıkla** tam ekrana geçebilirsin.
+**Fare tekerleği** ses düzeyini %130'a kadar ayarlar. **Orta tık** sesi açıp kapatır. Görsellerde tekerlek yakınlaştırıp uzaklaştırır.
 Zaman çubuğunda üzerine gelince süre görünür, sürüklerken görüntü canlı güncellenir; sağdaki süreye tıklayınca kalan süre görünür.
 
 **Daha fazla (⋯) menüsü:** ses parçası, ses gecikmesi, ses dengeleme, en/boy oranı, döndür, ekranı doldur,
@@ -130,7 +164,10 @@ Sol tık: altyazıyı aç/kapat. Sağ tık: hızlı ayarlar (parça, gecikme, bo
 
 **Sıraya ekle** öğeyi manuel sıranın sonuna, **Sıradaki yap** başına koyar. Sırayı sürükleyerek düzenleyebilir
 ve Playlistlerim menüsünden kayıtlı bir listenin tamamını ekleyebilirsin. Manuel sıra bitince çalan liste
-kaldığı yerden devam eder. Önceki düğmesi önce videonun başına sarar, ardından oynatma geçmişinde geri gider.
+kaldığı yerden devam eder.
+
+Video veya ses dosyasında ilk 5 saniyeyi geçtiysen **Önceki** düğmesi dosyayı başa sarar.
+İlk 5 saniye içinde veya bir görsel açıkken doğrudan önceki dosyaya geçer.
 
 ## Oto Çeviri (NLLB-200 ve Whisper)
 
@@ -141,12 +178,12 @@ veya önce altyazı, altyazı yoksa ses seçilebilir.
 - Gömülü metin altyazıları FFmpeg ile çıkarılır. Harici SRT, WebVTT, ASS ve SSA dosyaları da kullanılabilir.
 - Altyazıdan çeviri için NLLB-200, sesten çeviri için NLLB-200 ve seçili Whisper modeli gerekir. Eksik model varsa Oto Çeviri, Tercihler'den indirmeni ister. İndirme tamamlandıktan sonra çeviriyi menüden başlatabilirsin.
 - Birbirine yakın ve yarım kalmış altyazı parçaları, cümle yapısını korumak için aynı çeviri girdisinde birleştirilebilir. Ses ayıklama, zaman çizelgesindeki başlangıç boşluğunu korur.
-- Sesten çeviri için **Tüm videoyu çevir** veya **Oynarken canlı çevir** seçilebilir. Canlı mod, sarılabilir videoda sesi 90 saniyelik parçalar halinde işler. Hazır altyazıları oynatıcıya ekler ve oynatma konumuna göre bir sonraki parçayı önden hazırlar.
+- Sesten çeviri için **Tüm videoyu çevir** veya **Oynarken canlı çevir** seçeneklerinden birini seçebilirsin. Canlı çeviride Lumen, ilk altyazıların daha hızlı görünmesi için önce 12 saniyelik, ardından 20 saniyelik bir bölümü işler. Sonrasında 30 saniyelik parçalarla devam eder. Hazır altyazıları oynatıcıya ekler ve sıradaki parçaları oynatma konumuna göre önceden hazırlar.
 - İlk sesten çeviri isteğinde seçilen mod kaydedilir ve **Tercihler → Çeviri → Ses çevirisi modu** bölümünden değiştirilebilir. Canlı altyazı ilk parça hazır olduğunda görünür. Canlı çeviriyi **Oto Çeviri → Canlı çeviriyi durdur** ile kapatabilirsin.
 
 ## Online videoda önbellek ve ileri/geri sarma
-- RAM önbelleği (demuxer cache) açıktır: online videolarda en az 128 MiB ileri / 64 MiB geri (profil daha büyükse o), aranabilir önbellek açık.
-- Sarma sonrası "görüntü var ses yok" boşluğuna karşı: online videolarda `cache-pause-wait=2` ve `audio-buffer=0.5`; ses bekçisi (watchdog) ~2,5 sn içinde sesi yeniden eşitler. Konsolda `WATCHDOG …` satırı basılır.
+- RAM önbelleği (demuxer cache) açıktır: online videolarda en az 512 MiB ileri / 192 MiB geri (profil daha büyükse o), aranabilir önbellek açık.
+- Sarma sonrası "görüntü var ses yok" boşluğuna karşı: online videolarda `cache-pause-wait=0.5` ve `audio-buffer=0.5`; ses bekçisi (watchdog) ~2,5 sn içinde sesi yeniden eşitler. Konsolda `WATCHDOG …` satırı basılır.
 
 ## Hız / internet videoları
 YouTube vb. linkler Lumen içinde (yt-dlp modülüyle) çözülür:
@@ -160,17 +197,20 @@ YouTube vb. linkler Lumen içinde (yt-dlp modülüyle) çözülür:
 
 ## Kısayollar
 Boşluk: oynat/duraklat · ←/→: 5 sn · Shift+←/→: 30 sn · ↑/↓: ses · M: sessiz · F / F11: tam ekran ·
-P: liste · PgUp/PgDown (ya da Ctrl+←/→, medya tuşları): önceki/sonraki video · Ctrl+O: dosya ·
+P: liste · PgUp/PgDown (ya da Ctrl+←/→, medya tuşları): önceki/sonraki dosya · Ctrl+O: dosya ·
 V/J/Z/X: altyazı · R: tekrar · Shift+R: karıştır · L: A-B döngü · S: ekran görüntüsü · ,/.: kare · [ ]: hız · A: ses parçası · Ctrl+Z/X: ses gecikmesi · T: üstte · I: bilgi · Ctrl+L: bağlantı · Ctrl+V: panodakini aç · Ctrl+,: tercihler
 
 ## Tam ekran
-Sadece video görünür. Fareyi oynatınca kontroller belirir, ayarlanan süre hareketsiz kalınca kaybolur.
+Sadece görüntü görünür. Fareyi oynatınca kontroller belirir, ayarlanan süre hareketsiz kalınca kaybolur.
 Ses/ilerleme/hız değişimleri video üzerinde kısa bir yazıyla (OSD) gösterilir.
 
 ## Yapı
 ```
 main.py                   giriş noktası
 app/window.py             ana pencere
+app/media.py, modes.py    dosya türleri ve türe göre görünüm
+app/mini.py               mini oynatıcı
+app/lyrics.py             şarkı sözü önizleme ve SRT dışa aktarma
 app/settings_dialog.py    tercihler
 app/profiles.py           performans profilleri
 app/streams.py            link çözme havuzu (önbellek + önceden çözme)
@@ -185,6 +225,12 @@ app/backends/             mpv motoru (ortak arayüz base.py'de)
 app/resolver.py           link yardımcıları + yt-dlp tanılaması
 ```
 
+## Testler
+
+Bağımlılıkları kurduktan sonra proje kökünde `python -m unittest discover -s tests -v` çalıştır.
+Bu testler model veya örnek medya indirmeden SRT zamanlamasını, boşlukların yeniden işlenmesini,
+dosya listesini ve Windows kurulumundaki uzantıları denetler.
+
 ## Bildirimler
 Uygulama mesajları ("Bağlantı çözülüyor…", hatalar, tekrar/karıştır değişimi vb.) pencerenin üstünde ortada
 geçici bir bildirim olarak görünür. Bildirimi × düğmesiyle kapatabilir veya **Tercihler → Davranış** bölümünden üst bildirimleri devre dışı bırakabilirsin.
@@ -194,7 +240,6 @@ Ses/ilerleme/hız gibi oynatma ayarları video üzerinde yazıyla gösterilir.
 ## Sınırlar
 - Python 3 + Qt 6 gerektirdiği için Windows 10 öncesi (7/XP) sistemlerde çalışmaz.
 - Linux'ta gömme için X11 gerekir (Wayland'de XWayland; `main.py` otomatik ayarlar).
-- mpv penceresi Qt'nin üstüne çizildiği için pencere modunda kontroller videonun altında durur.
 
 ## Videolar geç açılıyorsa
 Medya bilgisi penceresi (`I`) içinde **"Son açılış süresi"** görünür: çözme / dosyayı açma / ilk kare / toplam.

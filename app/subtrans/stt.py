@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import gc
+import json
 import os
 import shutil
 import subprocess
@@ -25,6 +26,7 @@ WHISPER_BYTES = {"base": 145 * 1024 * 1024, "small": 484 * 1024 * 1024}
 MIN_FREE_VRAM_MB = {"base": 900, "small": 1600}     # bundan az boş VRAM varsa GPU yerine CPU
 MODEL_FILES = ("model.bin", "config.json", "tokenizer.json")
 MIN_BATCH_SECONDS = 30
+LYRICS_RETRY_SECONDS = 10
 
 KEEP_LOADED = False   # kalıcı işçide (server.py) True: model parçalar arasında bellekte kalır
 _models: dict = {}
@@ -152,6 +154,106 @@ def _fmt_ts(t: float) -> str:
 def _clock(t: float) -> str:
     t = int(max(0, t))
     return f"{t // 60:02d}:{t % 60:02d}"
+
+
+def _lyrics_clips(segments, duration):
+    """Uzun boşlukları ikinci geçiş için kısa, çakışmayan mutlak zaman aralıklarına böl."""
+    cursor = 0.0
+    clips = []
+    for seg in [*segments, None]:
+        end = min(duration, float(seg.start)) if seg else duration
+        if end - cursor >= LYRICS_RETRY_SECONDS:
+            while cursor < end:
+                stop = min(cursor + LYRICS_RETRY_SECONDS, end)
+                if stop - cursor >= 0.1:
+                    clips.extend((cursor, stop))
+                cursor = stop
+        if seg:
+            cursor = max(cursor, float(seg.end))
+    return clips
+
+
+def _collapsed_words(seg):
+    """Hizalama bozulduğunda onlarca kelime aynı ana yığılabilir."""
+    words = seg.words or []
+    return len(words) >= 3 and sum(w.end <= w.start for w in words) > len(words) / 2
+
+
+def _recover_lyrics(model, audio, segments, info, options, report):
+    # Kısa bir klipte bile aynı nakarat tekrar edebilir. İlk geçişte yalnızca
+    # zamanlaması da çökmüş, aşırı tekrarlı parçaları yeniden değerlendir.
+    suspect = {s.id for s in segments if _collapsed_words(s) and s.compression_ratio > 2.4}
+    good = [s for s in segments if s.id not in suspect]
+    clips = _lyrics_clips(good, info.duration)
+    if not clips:
+        return segments
+    report(90, "Uzun boşluklar yeniden dinleniyor…")
+    # clip_timestamps zaten dosyanın zaman çizelgesini kullanır. Tüm aralıkları
+    # tek çağrıda vererek WAV'ın her boşluk için tekrar okunmasını önle.
+    recovered = []
+    try:
+        retry, _ = model.transcribe(audio, **options, language=info.language, clip_timestamps=clips,
+                                    temperature=0.0, no_repeat_ngram_size=6)
+        clip = 0
+        for seg in retry:
+            while clip < len(clips) and seg.start >= clips[clip + 1]:
+                clip += 2
+            if clip >= len(clips):
+                break
+            # Enstrümantal bölümlere zayıf tahmin, tekrar döngüsü veya komşu satır ekleme.
+            if (not seg.text.strip() or not seg.words or seg.avg_logprob < -1.0
+                    or seg.compression_ratio > 2.4 or _collapsed_words(seg)
+                    or seg.start < clips[clip] - 0.001 or seg.end > clips[clip + 1] + 0.001
+                    or (recovered and seg.start < recovered[-1].end)):
+                continue
+            recovered.append(seg)
+    except Exception as exc:
+        # İsteğe bağlı ikinci geçiş başarısız olsa bile ilk sonuç kaybolmasın.
+        print(f"[Lyrics] Yeniden dinleme başarısız: {exc}", flush=True)
+        return segments
+    if not recovered:
+        return segments
+    # İlk geçişteki sorunlu bir parçayı ancak yerine yeni bir sonuç varsa değiştir.
+    keep = [s for s in segments if s.id not in suspect
+            or not any(r.start < s.end and r.end > s.start for r in recovered)]
+    return sorted(keep + recovered, key=lambda s: s.start)
+
+
+def transcribe_words(audio, dst, choice, report, force_cpu=False):
+    """Şarkı sözü: audio (wav) → dst (.json): [{"start", "end", "text", "words": [[baş, son, kelime]]}]."""
+    if force_cpu:
+        device, ctype, size = "cpu", "int8", installed_model(choice)
+    else:
+        device, ctype, size = pick_stt_device(choice)
+    if size is None:
+        raise SubtitleError("Önce Tercihler → Çeviri bölümünden bir Whisper modeli indirmelisiniz.")
+    report(1, f"Ses tanıma hazırlanıyor ({size} · {'GPU' if device == 'cuda' else 'CPU'})…")
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as e:
+        raise SubtitleError(f"faster-whisper yüklü değil ({e}). Kurulum: pip install faster-whisper")
+    model = WhisperModel(_safe_path(whisper_dir(size)), device=device, compute_type=ctype)
+    # vad_filter kapalı: müzik üstündeki şarkı sesi "sessizlik" sanılıp atılmasın
+    # no_speech_threshold=None: müziğin bastırdığı vokal içeren 30 sn'lik pencere "konuşma yok" diye tamamen atlanmasın
+    options = dict(task="transcribe", beam_size=5, word_timestamps=True, vad_filter=False,
+                   condition_on_previous_text=False, no_speech_threshold=None)
+    audio = _safe_path(audio)
+    segments, info = model.transcribe(audio, **options)
+    total = max(1.0, float(info.duration or 0))
+    first = []
+    for seg in segments:
+        if (seg.text or "").strip():
+            first.append(seg)
+        done = min(total, float(seg.end))
+        report(10 + int(79 * done / total), f"Sözler çıkarılıyor… {_clock(done)} / {_clock(total)}")
+    result = []
+    for seg in _recover_lyrics(model, audio, first, info, options, report):
+        words = [[float(w.start), float(w.end), w.word.strip()] for w in (seg.words or []) if w.word.strip()]
+        result.append({"start": float(seg.start), "end": float(seg.end), "text": seg.text.strip(), "words": words})
+    if not result:
+        raise SubtitleError("Söz algılanamadı.")
+    Path(dst).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    report(100, "Sözler çıkarıldı.")
 
 
 def transcribe_to_srt(audio, dst, choice, report, force_cpu=False, live_chunk=False):

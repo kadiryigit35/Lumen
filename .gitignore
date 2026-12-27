@@ -13,6 +13,7 @@ build/
 build-compiler/
 dist/
 release/
+packaging/version_info.txt
 *.log
 
 # Büyük ikili dosyalar, modeller ve harici araçlar
@@ -28,6 +29,15 @@ translated_subs/
 recovered-test-data/
 *.mkv
 *.mp4
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.wav
+*.m4a
+*.aac
+*.wma
+*.lrc
 *.srt
 *.bak
 .env

@@ -130,5 +130,21 @@ def icon(kind: str, color: str = "#e6e6ea") -> QIcon:  # color: tema metin rengi
         path.moveTo(9, 7); path.lineTo(9, 4.5); path.lineTo(15, 4.5); path.lineTo(15, 7)
         path.moveTo(7, 7); path.lineTo(8, 19.5); path.lineTo(16, 19.5); path.lineTo(17, 7)
         p.drawPath(path)
+    elif kind == "mini":
+        stroke(); p.drawRoundedRect(QRectF(3, 5, 18, 14), 2, 2)
+        fill(); p.drawRoundedRect(QRectF(11.5, 11.5, 7.5, 5.5), 1, 1)
+    elif kind == "pin":
+        fill(); p.drawPolygon(_poly((8, 4), (16, 4), (15, 11), (18, 14), (6, 14), (9, 11)))
+        stroke(); p.drawLine(QPointF(12, 14), QPointF(12, 21))
+    elif kind == "rotate":
+        stroke()
+        p.drawArc(QRectF(5, 5, 14, 14), 90 * 16, -290 * 16)
+        p.drawLine(QPointF(12, 5), QPointF(15, 2.5)); p.drawLine(QPointF(12, 5), QPointF(15, 7.5))
+    elif kind == "fit":
+        stroke()
+        p.drawRoundedRect(QRectF(3, 5, 18, 14), 2, 2); p.drawRect(QRectF(8.5, 9.5, 7, 5))
+    elif kind == "info":
+        stroke(); p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
+        p.drawLine(QPointF(12, 11), QPointF(12, 16)); p.drawPoint(QPointF(12, 8))
     p.end()
     return QIcon(pm)

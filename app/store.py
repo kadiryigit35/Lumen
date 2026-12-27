@@ -2,7 +2,10 @@
 import json
 import time
 
+from . import media
+
 RESUME_MAX = 300
+AUDIO_RESUME_MIN = 600   # sn: şarkılar baştan çalsın; yalnız uzun sesler (podcast vb.) kaldığı yerden sürsün
 RECENT_MAX = 12
 
 
@@ -24,12 +27,16 @@ class Store:
     # --- kaldığı yerden devam
     def resume_get(self, src) -> float:
         d = self._read("resume", {}).get(src)
+        # seste süresi kısa ya da bilinmeyen (eski) kayıt yok sayılır: şarkı baştan çalsın
+        if d and media.kind_of(src) == media.AUDIO and d.get("d", 0) < AUDIO_RESUME_MIN:
+            return 0.0
         return float(d["p"]) if d else 0.0
 
     def resume_set(self, src, pos, dur):
         d = self._read("resume", {})
-        if dur >= 30 and 10 <= pos <= dur - 10:
-            d[src] = {"p": round(pos, 1), "t": time.time()}
+        min_dur = AUDIO_RESUME_MIN if media.kind_of(src) == media.AUDIO else 30
+        if dur >= min_dur and 10 <= pos <= dur - 10:
+            d[src] = {"p": round(pos, 1), "d": round(dur), "t": time.time()}
         else:
             d.pop(src, None)  # baştaysa ya da bittiyse hatırlama
         if len(d) > RESUME_MAX:

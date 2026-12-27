@@ -41,6 +41,9 @@ DEFAULTS = {
     "sub_codepage": "utf8:cp1254", "sub_lang": "tr", "sub_auto": True,
     "controls_alpha": True,   # kontrol paneli ve başlık çubuğu yarı saydam
     "sub_panel_alpha": True, # gecikme paneli yarı saydam
+    "mini_alpha": True,      # mini ses oynatıcı yarı saydam
+    "mini_pinned": True,     # mini ses oynatıcı her zaman üstte
+    "lyrics_warned": False,  # şarkı sözü donanım uyarısı bir kez gösterildi
     "keymap": "{}",           # değiştirilen kısayollar (JSON: varsayılan tuş -> yeni tuş)
     "sub_avoid_hud": True,    # tam ekranda kontrol paneli açılınca altyazı panelin üstüne kayar
     # otomatik çeviri (sesten: faster-whisper + NLLB-200)

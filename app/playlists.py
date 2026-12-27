@@ -17,10 +17,9 @@ from . import paths, resolver
 from .i18n import tr
 from .i18n_widgets import QFileDialog, QLabel, QMenu, QMessageBox, QPushButton, QToolButton
 from .icons import icon
+from .media import MEDIA_FILTER
 from .ui_chrome import LinkDialog, StyledDialog
 
-MEDIA_FILTER = ("Medya dosyaları (*.mp4 *.mkv *.webm *.avi *.mov *.m4v *.ts *.flv *.wmv "
-                "*.mp3 *.flac *.ogg *.wav *.m4a);;Tüm dosyalar (*)")
 COVER_FILTER = "Görseller (*.png *.jpg *.jpeg *.webp *.bmp);;Tüm dosyalar (*)"
 COVER_PX = 128   # kayıtlı kapak boyutu (kare)
 LIST_ICON = 46   # listede gösterilen boyut

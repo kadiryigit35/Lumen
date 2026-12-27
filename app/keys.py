@@ -5,7 +5,7 @@ ACTIONS = [
     ("Space", "Oynat / duraklat"), ("Left", "Geri sar"), ("Right", "İleri sar"),
     ("Shift+Left", "30 sn geri"), ("Shift+Right", "30 sn ileri"),
     ("Up", "Sesi artır"), ("Down", "Sesi azalt"), ("M", "Sessiz"),
-    ("PgUp", "Önceki video"), ("PgDown", "Sonraki video"),
+    ("PgUp", "Önceki dosya"), ("PgDown", "Sonraki dosya"),
     ("F", "Tam ekran"), ("P", "Oynatma listesi"), ("R", "Tekrar modu"), ("Shift+R", "Karıştır"),
     ("V", "Altyazı aç / kapat"), ("J", "Sonraki altyazı"),
     ("Z", "Altyazı −0.1 sn"), ("X", "Altyazı +0.1 sn"),

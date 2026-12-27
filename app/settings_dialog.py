@@ -134,6 +134,8 @@ class SettingsDialog(StyledDialog):
         QCheckBox.accent = self.accent
         QCheckBox.animate = cfg.get("fx_ui_anim") and not cfg.get("fx_reduce_motion")
         self.model_service = model_service
+        # Uygula: ayarlar kaydedildikten sonra anahtarları yeni renge ve gerçek duruma göre yeniden çiz
+        self.apply_requested.connect(lambda: QTimer.singleShot(0, self._sync_switches))
 
         tabs = QTabWidget()
         tabs.setUsesScrollButtons(False)
@@ -243,6 +245,9 @@ class SettingsDialog(StyledDialog):
         self.sub_panel_alpha = QCheckBox("Altyazı gecikme paneli yarı saydam")
         self.sub_panel_alpha.setChecked(cfg.get("sub_panel_alpha"))
         lay.addWidget(self.sub_panel_alpha)
+        self.mini_alpha = QCheckBox("Mini oynatıcı yarı saydam")
+        self.mini_alpha.setChecked(cfg.get("mini_alpha"))
+        lay.addWidget(self.mini_alpha)
         lay.addStretch(1)
         tabs.addTab(page, "Görünüm")
         self._sync_swatches()
@@ -312,11 +317,11 @@ class SettingsDialog(StyledDialog):
         self.hide_in_window.setChecked(cfg.get("hide_in_window"))
         lay.addWidget(self.hide_in_window)
         lay.addSpacing(6)
-        self.auto_next = QCheckBox("Video bitince listedeki sonrakine geç")
+        self.auto_next = QCheckBox("Oynatma bitince listedeki sonrakine geç")
         self.auto_next.setChecked(cfg.get("auto_next"))
-        self.scan_folder = QCheckBox("Dosya açınca aynı klasördeki videoları listeye ekle")
+        self.scan_folder = QCheckBox("Dosya açınca aynı klasördeki aynı türden dosyaları listeye ekle")
         self.scan_folder.setChecked(cfg.get("scan_folder"))
-        self.resume_on = QCheckBox("Videoyu kaldığı yerden sürdür")
+        self.resume_on = QCheckBox("Kaldığı yerden sürdür")
         self.resume_on.setChecked(cfg.get("resume_on"))
         lay.addWidget(self.auto_next)
         lay.addWidget(self.scan_folder)
@@ -455,6 +460,14 @@ class SettingsDialog(StyledDialog):
         box.rejected.connect(self.reject)
         self.body.addWidget(box)
         self._timing = [(time.perf_counter() - t0) * 1000, t0]
+
+    def _sync_switches(self):
+        self.accent = self.cfg.get("accent")
+        QCheckBox.accent = self.accent
+        QCheckBox.animate = self.cfg.get("fx_ui_anim") and not self.cfg.get("fx_reduce_motion")
+        for box in self.findChildren(QWidget):
+            if isinstance(box, QCheckBox):
+                box.sync()
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -675,6 +688,7 @@ class SettingsDialog(StyledDialog):
             "keymap": json.dumps(self._changed_keys(), sort_keys=True),
             "controls_alpha": self.controls_alpha.isChecked(),
             "sub_panel_alpha": self.sub_panel_alpha.isChecked(),
+            "mini_alpha": self.mini_alpha.isChecked(),
             **{key: box.isChecked() for key, box in self.fx.items() if box.isEnabled()},
             **{key: s.value() for key, s in self.fx_sliders.items()},
             "fx_reduce_motion": self.reduce_motion.isChecked(),

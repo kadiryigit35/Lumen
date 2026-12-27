@@ -1,10 +1,10 @@
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from ..i18n import tr
 
-HINT = "Bir video sürükleyip bırak\n\nCtrl+O  dosya aç    ·    Ctrl+V  bağlantı yapıştır"
+HINT = "Bir medya dosyası sürükleyip bırak\n\nCtrl+O  dosya aç    ·    Ctrl+V  bağlantı yapıştır"
 
 
 class NativeVideoWidget(QWidget):
@@ -19,6 +19,42 @@ class NativeVideoWidget(QWidget):
         self.setMinimumSize(320, 180)
 
         self._message = None
+        self._audio_title = None
+        self._accent = "#7c5cff"
+
+    @property
+    def shows_audio(self):
+        return self._audio_title is not None
+
+    def set_audio(self, title=None, accent="#7c5cff"):
+        """Görüntüsü olmayan ses için kapak yerine geçen çizim; kapak varsa mpv üstüne çizer. None: kapalı."""
+        self._audio_title, self._accent = title, accent
+        self.update()
+
+    def _paint_audio(self, p):
+        p.setRenderHint(QPainter.Antialiasing)
+        side = max(96, min(220, min(self.width(), self.height()) // 3))
+        box = QRectF((self.width() - side) / 2, (self.height() - side) / 2 - 20, side, side)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#17171f"))
+        p.drawRoundedRect(box, side * 0.12, side * 0.12)
+        p.save()
+        p.translate(box.topLeft())
+        p.scale(side / 100, side / 100)       # nota 100x100'lük alanda çizilir
+        p.setBrush(QColor(self._accent))
+        p.drawEllipse(QRectF(25, 62, 20, 15))
+        p.drawEllipse(QRectF(57, 55, 20, 15))
+        p.drawRect(QRectF(40, 32, 5, 38))
+        p.drawRect(QRectF(72, 25, 5, 38))
+        p.drawPolygon(QPolygonF([QPointF(40, 31), QPointF(77, 23), QPointF(77, 34), QPointF(40, 42)]))
+        p.restore()
+        f = p.font()
+        f.setPointSize(12)
+        p.setFont(f)
+        p.setPen(QColor("#c9c9d3"))
+        area = QRectF(24, box.bottom() + 16, self.width() - 48, 30)
+        text = p.fontMetrics().elidedText(self._audio_title, Qt.ElideMiddle, int(area.width()))
+        p.drawText(area, Qt.AlignCenter, text)
 
     def set_message(self, text=None):
         """Video penceresi açılana kadar görünen yazı ('Yükleniyor…' gibi). None: karşılama yazısı."""
@@ -28,6 +64,9 @@ class NativeVideoWidget(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#000000"))
+        if not self._message and self.shows_audio:
+            self._paint_audio(p)
+            return
         p.setPen(QColor("#9a9aa8" if self._message else "#6b6b7a"))
         f = p.font()
         f.setPointSize(12 if self._message else 11)

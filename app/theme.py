@@ -45,6 +45,10 @@ QLineEdit { background:@surface2; border:1px solid @border; border-radius:8px;
             padding:7px 10px; selection-background-color:@accent; selection-color:@on_accent; }
 QLineEdit:focus { border-color:@accent; }
 
+QPlainTextEdit, QTextEdit { background:transparent; color:@text; border:1px solid @border; border-radius:8px;
+            padding:6px; selection-background-color:@accent; selection-color:@on_accent; }
+QPlainTextEdit:focus, QTextEdit:focus { border-color:@accent; }
+
 QPushButton { background:@surface2; border:1px solid @border; border-radius:8px; padding:7px 14px; }
 QPushButton:hover { background:@hover; }
 QPushButton:checked { background:@accent_soft; border-color:@accent; }

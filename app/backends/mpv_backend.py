@@ -178,6 +178,7 @@ class MpvBackend(PlayerBackend):
             demuxer_readahead_secs=120,
             hr_seek_framedrop="yes",
             audio_stream_silence="yes",
+            image_display_duration="inf",   # görsel, kullanıcı geçene kadar ekranda kalır
         )
         self._set("ytdl-raw-options", "no-playlist=")
 
@@ -256,6 +257,15 @@ class MpvBackend(PlayerBackend):
     # --- arayüz
     def widget(self):
         return self._video
+
+    def rebind_window(self):
+        """Video widget'ı yeni bir pencere kimliği aldıysa mpv çıkışını ona taşır."""
+        if self._mpv is None:
+            return
+        track = self.prop("vid", "auto") or "auto"
+        self._set("wid", str(int(self._video.winId())))
+        self._set("vid", "no")
+        self._set("vid", track)
 
     def load(self, url, start=0.0, audio=None, headers=None, use_ytdl=None, title=None):
         self._ensure_mpv()

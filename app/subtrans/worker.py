@@ -76,6 +76,11 @@ def main(argv=None, event_file=None):
     s.add_argument("--model", default="auto")
     s.add_argument("--cpu", action="store_true")
     s.add_argument("--live-chunk", action="store_true")
+    ly = sub.add_parser("lyrics")     # kelime zamanlı şarkı sözü: ses -> .json
+    for a in ("audio", "dst"):
+        ly.add_argument(f"--{a}", required=True)
+    ly.add_argument("--model", default="auto")
+    ly.add_argument("--cpu", action="store_true")
     args = ap.parse_args(argv)
 
     try:
@@ -97,6 +102,11 @@ def main(argv=None, event_file=None):
                                            report=lambda pct, msg: emit(t="progress", pct=pct, msg=msg),
                                            force_cpu=args.cpu, live_chunk=args.live_chunk)
             emit(t="done", path=args.dst, lang=lang, nllb=nllb)
+        elif args.cmd == "lyrics":
+            from .stt import transcribe_words
+            transcribe_words(args.audio, args.dst, args.model,
+                             report=lambda pct, msg: emit(t="progress", pct=pct, msg=msg), force_cpu=args.cpu)
+            emit(t="done", path=args.dst)
         elif args.cmd == "download-stt":
             from .stt import download_model_files
             download_model_files(args.model, lambda pct, msg: emit(t="progress", pct=pct, msg=msg))
