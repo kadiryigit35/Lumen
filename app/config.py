@@ -34,7 +34,6 @@ DEFAULTS = {
     "auto_next": True,
     "notifications": True,
     "check_updates": True,
-    "last_update_check": 0,
     "scan_folder": True,
     "volume": 80,
     # altyazı

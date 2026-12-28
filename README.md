@@ -38,7 +38,9 @@ bulunuyorsa ayrıca kurman gerekmez. Eksikse `winget install DenoLand.Deno` komu
 
 ### Güncellemeler
 
-1.1.1'den itibaren paketlenmiş Lumen, GitHub Releases'teki en son kararlı sürümü arka planda denetler.
+Lumen her açılıştan 5 saniye sonra GitHub Releases'teki en son kararlı sürümü arka planda denetler.
+Uygulama açık kaldığı sürece son denetimden 12 saat sonra tekrar kontrol eder.
+Bu özellik kaynak koddan çalıştırırken de geçerlidir. Otomatik denetimde bağlantı hataları sessizce geçilir.
 Yeni sürüm varsa sağ üstte **Yeni sürüm** düğmesi görünür. **Aç → Güncellemeleri denetle** ile
 istediğin zaman kontrol edebilir, **Tercihler → Davranış** bölümünden otomatik denetimi kapatabilirsin.
 

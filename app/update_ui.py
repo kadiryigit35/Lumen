@@ -1,9 +1,8 @@
 """Arka planda sürüm denetimi ve kullanıcı onaylı Windows güncellemesi."""
 import os
 import sys
-import time
 
-from PySide6.QtCore import QObject, QStandardPaths, QTemporaryDir, QTimer, QUrl
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QTemporaryDir, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QHBoxLayout
@@ -14,7 +13,8 @@ from .ui_chrome import StyledDialog
 from .updates import API, MAX_METADATA, InstallerDownload, newer_release
 from .version import __version__
 
-INTERVAL = 12 * 60 * 60
+STARTUP_DELAY_MS = 5_000
+CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000
 STATUS = QNetworkRequest.HttpStatusCodeAttribute
 
 
@@ -46,6 +46,7 @@ class UpdateChecker(QObject):
         self.reply = self.release = self.dialog = None
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.check)
         self.configure()
 
@@ -56,10 +57,8 @@ class UpdateChecker(QObject):
             self.button.hide()
             if self.reply and not self.manual:
                 self._cancel()
-        elif paths.is_frozen():
-            since = int(time.time()) - self.cfg.get("last_update_check")
-            wait = INTERVAL - since if 0 <= since < INTERVAL else 0
-            self.timer.start(max(5, wait) * 1000)
+        else:
+            self.timer.start(STARTUP_DELAY_MS)
 
     def check(self, manual=False):
         if self.reply:
@@ -84,6 +83,8 @@ class UpdateChecker(QObject):
         if not reply:
             return
         reply.deleteLater()
+        if self.cfg.get("check_updates"):
+            self.timer.start(CHECK_INTERVAL_MS)
         if self.manual and self.window._status_text == "Güncellemeler denetleniyor…":
             self.window.status("")
         try:
@@ -96,13 +97,8 @@ class UpdateChecker(QObject):
             self.button.hide()
             if self.manual:
                 QMessageBox.warning(self.window, "Lumen", "GitHub'dan sürüm bilgisi alınamadı. Daha sonra tekrar dene.")
-            if paths.is_frozen() and self.cfg.get("check_updates"):
-                self.timer.start(3600000)
             return
 
-        self.cfg.set("last_update_check", 0 if self.release else int(time.time()))
-        if self.cfg.get("check_updates") and paths.is_frozen():
-            self.timer.start(INTERVAL * 1000)
         if self.release:
             self.button.setText(f"Yeni sürüm {self.release.version}")
         available = bool(self.release) and self.cfg.get("check_updates")

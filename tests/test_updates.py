@@ -5,11 +5,12 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtNetwork import QNetworkReply
 
-from app.update_ui import UpdateDialog, _allowed_redirect
+from app.update_ui import UpdateChecker, UpdateDialog, _allowed_redirect
 from app.updates import INSTALLER, MAX_ASSET, MAX_METADATA, InstallerDownload, Release, newer_release
 
 
@@ -27,6 +28,67 @@ def metadata(tag="v1.1.10"):
 
 def latest(data):
     return newer_release(json.dumps(data).encode(), "1.1.2")
+
+
+class UpdateScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.window = QObject()
+        self.window.cfg = {"check_updates": True}
+        self.window.btn_update = Mock()
+        self.window.status = Mock()
+        self.window._status_text = ""
+        with patch("app.update_ui.QTimer"):
+            self.checker = UpdateChecker(self.window)
+        self.checker.network = Mock()
+        self.reply = self.checker.network.get.return_value
+        self.reply.error.return_value = QNetworkReply.NoError
+        self.reply.attribute.return_value = 200
+        self.addCleanup(self.checker.shutdown)
+
+    def test_every_launch_checks_after_five_seconds_then_waits_twelve_hours(self):
+        c = self.checker
+        c.timer.start.assert_called_once_with(5000)
+        c.network.get.assert_not_called()
+        self.reply.readAll.return_value = json.dumps(metadata("v99.0.0")).encode()
+        c.check()
+        c._checked()
+        c.timer.start.assert_called_with(43_200_000)
+        c.button.setEnabled.assert_called_with(True)
+        c.button.setVisible.assert_called_with(True)
+        self.window.status.assert_not_called()
+
+    @patch("app.update_ui.QMessageBox")
+    def test_offline_and_up_to_date_are_silent(self, messages):
+        c = self.checker
+        self.reply.readAll.return_value = json.dumps(metadata("v0.0.0")).encode()
+        for error in (QNetworkReply.NoError, QNetworkReply.HostNotFoundError):
+            self.reply.error.return_value = error
+            c.timer.start.reset_mock()
+            c.check()
+            c._checked()
+            c.timer.start.assert_called_once_with(43_200_000)
+            c.button.setEnabled.assert_called_with(False)
+        self.window.status.assert_not_called()
+        messages.warning.assert_not_called()
+        messages.information.assert_not_called()
+
+    @patch("app.update_ui.QMessageBox")
+    def test_disabled_stops_background_checks_but_manual_check_still_works(self, messages):
+        c = self.checker
+        c.check()
+        c.cfg["check_updates"] = False
+        c.timer.reset_mock()
+        c.configure()
+        c.timer.stop.assert_called_once()
+        self.reply.abort.assert_called_once()
+        self.reply.readAll.return_value = json.dumps(metadata("v0.0.0")).encode()
+        c.check(manual=True)
+        c._checked()
+        messages.information.assert_called_once()
+        c.timer.start.assert_not_called()
+        c.cfg["check_updates"] = True
+        c.configure()
+        c.timer.start.assert_called_once_with(5000)
 
 
 class ReleaseTests(unittest.TestCase):
