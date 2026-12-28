@@ -71,7 +71,7 @@ class NativeVideoWidget(QWidget):
         f = p.font()
         f.setPointSize(12 if self._message else 11)
         p.setFont(f)
-        p.drawText(self.rect(), Qt.AlignCenter, tr(self._message or HINT))
+        p.drawText(self.rect().adjusted(16, 0, -16, 0), Qt.AlignCenter | Qt.TextWordWrap, tr(self._message or HINT))
 
 
 class PlayerBackend(QObject):

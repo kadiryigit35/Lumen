@@ -1,8 +1,9 @@
-"""Copy FFmpeg, FFprobe and their side-by-side DLL dependencies into the Windows bundle."""
+"""Stage FFmpeg, FFprobe, their DLLs and the optional Deno runtime for YouTube."""
 
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -32,6 +33,24 @@ def stage(source, destination, copied):
                     stage(dependency.resolve(), destination, copied)
 
 
+def stage_deno(destination, env):
+    local = ROOT / "tools" / "deno.exe"
+    source = local if local.is_file() else shutil.which("deno.exe")
+    if not source:
+        print("[UYARI] Deno bulunamadı. YouTube için hedef bilgisayarda Deno gerekebilir.")
+        return
+    # WinGet'in PATH'e eklediği bağlantı yerine gerçek çalıştırılabilir dosyayı kopyala.
+    tool = destination / "deno.exe"
+    shutil.copy2(Path(source).resolve(), tool)
+    result = subprocess.run([str(tool.resolve()), "--version"], env=env, cwd=destination,
+                            capture_output=True, timeout=15)
+    version = re.match(rb"deno (\d+)\.(\d+)\.(\d+)", result.stdout)
+    if result.returncode or not version or tuple(map(int, version.groups())) < (2, 3, 0):
+        raise ValueError("Paket içindeki Deno çalışmadı veya eski. Deno'yu güncelleyin.")
+    shutil.copy2(ROOT / "packaging" / "DENO-LICENSE.txt", destination)
+    print("YouTube:", version.group().decode("ascii"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
@@ -58,6 +77,7 @@ def main():
                                     capture_output=True, timeout=15)
             if result.returncode or not result.stdout.startswith(f"{source.stem} version".encode("ascii")):
                 raise ValueError(f"{source.name} paket içinden çalışmadı. FFmpeg/FFprobe paketini kontrol edin.")
+        stage_deno(destination, env)
     except (OSError, ValueError, pefile.PEFormatError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))
 

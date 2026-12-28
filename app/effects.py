@@ -9,12 +9,13 @@ import time
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation,
 )
-from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import QColor, QCursor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QDialog, QRadioButton, QWidget,
 )
 
 from . import i18n, profiles
+from .frost import FrostPatch
 from .icons import icon
 from .snowman import draw_snowman
 
@@ -23,61 +24,19 @@ AFK_SECONDS = 300  # bu kadar süre klavye / fare kullanılmazsa kardan adam gel
 VISIT_CHANCE = 0.0001    # her saniye %0,01 ihtimalle selam ziyareti (ortalama ~2,8 saatte bir)
 
 
+class _LastInput(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint), ("tick", ctypes.c_uint)]
+
+
 def idle_seconds() -> float:
     """Son klavye / fare hareketinden beri geçen süre (yalnız Windows; diğerlerinde 0)."""
     if not sys.platform.startswith("win"):
         return 0.0
 
-    class LastInput(ctypes.Structure):
-        _fields_ = [("size", ctypes.c_uint), ("tick", ctypes.c_uint)]
-
-    info = LastInput(ctypes.sizeof(LastInput), 0)
+    info = _LastInput(ctypes.sizeof(_LastInput), 0)
     if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
         return 0.0
     return ((ctypes.windll.kernel32.GetTickCount() - info.tick) & 0xFFFFFFFF) / 1000.0
-
-
-def _fern(segments, x, y, angle, length, width, start, reach, depth):
-    """Dallanan buz kristali. Her parçanın sırası (0-1) kökten uzaklığıdır: kenardan içeri doğru büyür."""
-    steps = max(2, int(length / 10))
-    step = length / steps
-    curve = random.uniform(-0.045, 0.045)
-    for i in range(steps):
-        angle += curve
-        nx, ny = x + math.cos(angle) * step, y + math.sin(angle) * step
-        travelled = start + step * (i + 1)
-        fade = 1 - i / steps
-        segments.append((min(1.0, travelled / reach), x, y, nx, ny, max(0.5, width * fade), int(35 + 125 * fade)))
-        x, y = nx, ny
-        if depth and i % 2 == 1:
-            side_length = length * 0.4 * fade * random.uniform(0.7, 1.15)
-            if side_length > 7:
-                for side in (-1, 1):
-                    _fern(segments, x, y, angle + side * 1.05, side_length, width * 0.6, travelled, reach, depth - 1)
-
-
-def make_frost():
-    """Köşe ve kenarlardan içeri uzanan kristaller. Her yamanın kendi başlama zamanı var."""
-    mirror = random.random() < 0.5
-    spots = []
-    # (yatay konum, dikey konum, yatay yarıçap, dikey yarıçap, açı aralığı, başlama sn, büyüme sn)
-    for u, v, rx, ry, arc, delay, grow in ((0, 0, 230, 170, (0, 90), 40, 360),
-                                           (1, 0.72, 100, 190, (90, 270), 240, 360),
-                                           (0.62, 0, 180, 70, (0, 180), 480, 300)):
-        if mirror:
-            u, arc = 1 - u, (180 - arc[1], 180 - arc[0])
-        segments, reach = [], max(rx, ry) * 1.1
-        gap = (arc[1] - arc[0]) / 6
-        for i in range(6):
-            a = math.radians(arc[0] + gap * (i + random.uniform(0.15, 0.85)))
-            length = math.hypot(math.cos(a) * rx, math.sin(a) * ry) * random.uniform(0.55, 1.0)
-            _fern(segments, 0.0, 0.0, a, length, 1.7, 0.0, reach, 2)
-        sparkles = []
-        for _ in range(70):
-            a, t = math.radians(random.uniform(*arc)), random.random()
-            sparkles.append((t, math.cos(a) * rx * t, math.sin(a) * ry * t, random.uniform(0.5, 1.3)))
-        spots.append((u, v, delay, grow, (rx, ry, segments, sparkles)))
-    return spots
 
 
 def os_reduce_motion() -> bool:
@@ -318,6 +277,28 @@ class Glow(QWidget):
             p.drawRoundedRect(self.rect().adjusted(inset, inset, -inset, -inset), 9 - inset, 9 - inset)
 
 
+def _flake_images(ratio):
+    """Uzakta ince taneler, yakında odak dışı yumuşak taneler. Kare başına yalnızca kopyalanır."""
+    images = []
+    for i in range(12):
+        depth = i / 11
+        radius = 1.05 + 3.8 * depth ** 2
+        center = QPointF(5, 5)
+        glow = QRadialGradient(center, radius)
+        alpha = int(156 + 82 * math.sin(depth * math.pi))
+        glow.setColorAt(0, QColor(249, 253, 255, alpha))
+        glow.setColorAt(0.38, QColor(227, 241, 255, int(alpha * (0.9 - 0.45 * depth))))
+        glow.setColorAt(1, QColor(204, 229, 255, 0))
+        pm = QPixmap(round(10 * ratio), round(10 * ratio))
+        pm.setDevicePixelRatio(ratio)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.fillRect(0, 0, 10, 10, glow)
+        p.end()
+        images.append(pm)
+    return images
+
+
 class Snow(QWidget):
     """Fareye saydam, ayrı bir katman (mpv'nin yerel penceresinin üstünde de çizilebilir)."""
 
@@ -332,8 +313,8 @@ class Snow(QWidget):
         self._man_age = 0.0   # belirdiğinden beri geçen süre (animasyon zamanı)
         self._asking = False  # True: "Hâlâ orada mısın?", False: "Merhaba!"
         self.frost = 0.0      # buzlanmanın süresi (sn): her yama kendi zamanında başlar
-        self._spots = make_frost()
-        self._ice_pm, self._ice_key = None, None
+        self.seed = random.getrandbits(32)
+        self._ice, self._ratio = {}, None
         self.visiting = False  # kısa selam ziyareti (video oynarken de olabilir)
         self._cursor_x = 0    # süpürme yönü için önceki imleç konumu
         self._bits = []       # dağılan parçalar [x, y, vx, vy, ömür]
@@ -343,8 +324,10 @@ class Snow(QWidget):
 
     def restart(self):
         """Taneler ekranın üstünde bekler: yağış bir anda değil, yavaş yavaş başlar."""
-        self.frost *= 0.6     # videodan sonra buz bir miktar çözülmüş olur
         self._pile = []       # eski birikinti geri gelmesin
+        self._drift = None
+        self._drift_key = None
+        self._drift_until = 0.0
         self._bits = []
         # [x (0-1), y (0-1), derinlik (0-1), salınım fazı]
         self._flakes = [[random.random(), -random.random(), random.random(), random.uniform(0, 6.28)]
@@ -375,16 +358,17 @@ class Snow(QWidget):
         wind = 0.6 * math.sin(self._time * 0.13) + 0.4 * math.sin(self._time * 0.37 + 1.7)
         for f in self._flakes if weather else ():
             f[0] = (f[0] + wind * 0.02 * (0.3 + f[2]) * seconds) % 1.0
+            old_y = f[1] * h
             f[1] += (0.03 + 0.08 * f[2]) * seconds
             f[3] += (0.6 + f[2]) * seconds
             x, y = f[0] * w, f[1] * h
             col = self._column(x)
-            landed = ground - self._pile[col] <= y <= ground + 8
+            landed = old_y <= ground + 8 and y >= ground - self._pile[col]
             if landed:
                 for d, amount in ((-1, 0.9), (0, 1.8), (1, 0.9)):
                     i = max(0, min(cols - 1, col + d))
                     self._pile[i] = self._pile[i] + amount * (1.3 - i / cols)
-                
+
             if landed or f[1] > 1.02:
                 f[0], f[1] = random.random(), random.uniform(-0.15, -0.02)
         if weather:
@@ -417,7 +401,10 @@ class Snow(QWidget):
                 pile[i] -= move
                 pile[i + 1] += move
         keep = max(0.0, 1.0 - 0.003 * seconds)
-        self._pile = [height * keep for height in pile]
+        # Kalınlaşan tabaka daha hızlı erir, uzun bekleyişlerde resmi örtmez.
+        limit = max(1.0, min(58.0, self._ground * 0.11))
+        melt = 0.006 * seconds / (limit * limit)
+        self._pile = [height * max(0.0, keep - melt * height * height) for height in pile]
 
     def _play_with_cursor(self):
         """Katman fareye saydam; imleç konumu okunarak kar gidiş yönüne doğru itilir."""
@@ -438,6 +425,7 @@ class Snow(QWidget):
                 self._pile[max(0, min(len(self._pile) - 1, i + push))] += moved * 0.9
                 swept = True
         if swept:
+            self._drift_until = 0.0
             self._burst(x, y, 2)
 
     def paintEvent(self, _e):
@@ -445,71 +433,97 @@ class Snow(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        if self.level <= 0:
+            self._paint_snowman(p)
+            return
         p.setOpacity(self.level)
-        p.setPen(Qt.NoPen)
+        ratio = min(1.5, self.devicePixelRatioF())
+        if self._ratio != ratio:
+            self._ice.clear()
+            self._sprites = _flake_images(ratio)
+            self._ratio = ratio
         self._paint_frost(p)
         p.setPen(Qt.NoPen)
+        w, h = self.width(), self.height()
         for x, y, depth, phase in self._flakes:
-            r = 1.0 + 2.4 * depth
-            c = QPointF(x * self.width() + math.sin(phase) * (4 + 10 * depth), y * self.height())
-            if depth > 0.7:     # yakındaki iri taneler yumuşak kenarlı
-                p.setBrush(QColor(255, 255, 255, 45))
-                p.drawEllipse(c, r * 1.9, r * 1.9)
-            p.setBrush(QColor(255, 255, 255, int(100 + 135 * depth)))
-            p.drawEllipse(c, r, r)
-        g = self._ground
-        path = QPainterPath(QPointF(0, g + 1))
-        for i, height in enumerate(self._pile):
-            path.lineTo(i * 6, g - height)
-        path.lineTo(self.width(), g + 1)
-        p.setBrush(QColor(238, 244, 255, 235))
-        p.drawPath(path)
+            if y * h >= -5:
+                pos = QPointF(x * w + math.sin(phase) * (4 + 10 * depth) - 5, y * h - 5)
+                p.drawPixmap(pos, self._sprites[round(depth * 11)])
+        self._paint_drift(p)
         for x, y, _vx, _vy, life in self._bits:
             p.setBrush(QColor(255, 255, 255, int(255 * min(1.0, life * 2))))
             p.drawEllipse(QPointF(x, y), 2.2, 2.2)
         p.setOpacity(1.0)
         self._paint_snowman(p)
 
+    def _paint_drift(self, p):
+        # Yığın tanelerden çok daha yavaş değişir. Yalnız alt şeridi yenile.
+        key = (self.size(), self._ratio)
+        if self._time >= self._drift_until or self._drift_key != key:
+            self._drift_key = key
+            self._drift_until = self._time + 0.25
+            self._drift = self._drift_image()
+        if self._drift is not None:
+            p.drawPixmap(QPointF(0, self._ground - self._drift.deviceIndependentSize().height()), self._drift)
+
+    def _drift_image(self):
+        depth = max(self._pile)
+        if depth < 0.5:
+            return None
+        ratio = self._ratio
+        pm = QPixmap(math.ceil(self.width() * ratio), math.ceil((depth + 3) * ratio))
+        pm.setDevicePixelRatio(ratio)
+        pm.fill(Qt.transparent)
+        g = pm.deviceIndependentSize().height()
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        ridge = QPainterPath(QPointF(0, g - self._pile[0]))
+        previous = self._pile[0]
+        for i, height in enumerate(self._pile):
+            ridge.lineTo(i * 6, g - (previous + height) * 0.5)
+            previous = height
+        ridge.lineTo(self.width(), g - self._pile[-1])
+        bank = QPainterPath(ridge)
+        bank.lineTo(self.width(), g + 1)
+        bank.lineTo(0, g + 1)
+        shade = QLinearGradient(0, g - depth, 0, g)
+        shade.setColorAt(0, QColor(228, 242, 255, 235))
+        shade.setColorAt(0.55, QColor(186, 209, 232, 228))
+        shade.setColorAt(1, QColor(131, 162, 195, 195))
+        p.fillPath(bank, shade)
+        p.strokePath(ridge, QPen(QColor(243, 250, 255, 175), 1.0))
+        p.end()
+        return pm
+
     def _paint_frost(self, p):
-        """Buz resmi önbellekte tutulur; yalnız büyüdükçe ya da boyut değişince yeniden çizilir."""
-        ratio = self.devicePixelRatioF()
-        growth = [max(0.0, min(1.0, (self.frost - delay) / grow)) for _u, _v, delay, grow, _parts in self._spots]
-        key = (self.width(), self.height(), tuple(int(g * 50) for g in growth), ratio)
-        if key != self._ice_key:
-            self._ice_key = key
-            pm = QPixmap(int(self.width() * ratio), int(self.height() * ratio))
-            pm.setDevicePixelRatio(ratio)
-            pm.fill(Qt.transparent)
-            q = QPainter(pm)
-            q.setRenderHint(QPainter.Antialiasing)
-            for (u, v, _delay, _grow, (rx, ry, segments, sparkles)), g in zip(self._spots, growth):
-                if g <= 0:
-                    continue
-                q.save()
-                q.translate(u * self.width(), v * self.height())
-                q.save()                  # kristallerin altında tek parça yumuşak buğu
-                q.scale(rx * g, ry * g)
-                haze = QRadialGradient(QPointF(0, 0), 1.0)
-                haze.setColorAt(0, QColor(210, 232, 255, int(75 * g)))
-                haze.setColorAt(0.55, QColor(210, 232, 255, int(28 * g)))
-                haze.setColorAt(1, QColor(210, 232, 255, 0))
-                q.setPen(Qt.NoPen)
-                q.setBrush(haze)
-                q.drawEllipse(QPointF(0, 0), 1.0, 1.0)
-                q.restore()
-                for order, x1, y1, x2, y2, width, alpha in segments:
-                    if order <= g:
-                        q.setPen(QPen(QColor(232, 244, 255, alpha), width, Qt.SolidLine, Qt.RoundCap))
-                        q.drawLine(QPointF(x1, y1), QPointF(x2, y2))
-                q.setPen(Qt.NoPen)
-                for order, x, y, r in sparkles:
-                    if order <= g:
-                        q.setBrush(QColor(255, 255, 255, int(170 * (1 - order * 0.6))))
-                        q.drawEllipse(QPointF(x, y), r, r)
-                q.restore()
-            q.end()
-            self._ice_pm = pm
-        p.drawPixmap(0, 0, self._ice_pm)
+        if self.frost <= 40 or self.level <= 0:
+            return
+        w, h = self.width(), self.height()
+        scale = min(1.0, w / 860, h / 510)
+        # Karşı köşeler farklı zamanlarda ve farklı yönlerde büyür. Orta alan açık kalır.
+        building = False
+        for i, (delay, duration, right, bottom, sx, sy, alpha) in enumerate((
+                (40, 360, False, False, 1.0, 1.0, 0.78),
+                (220, 390, True, True, 0.84, 0.64, 0.67),
+                (460, 340, True, False, 0.36, 0.77, 0.54))):
+            if self.frost <= delay:
+                break
+            if i not in self._ice:
+                if building:
+                    break   # Oynatma sonrasında bütün köşeleri aynı karede başlatma.
+                self._ice[i] = FrostPatch(self.seed + i, self._ratio)
+                building = True
+            patch = self._ice[i]
+            image = patch.image(min(1.0, (self.frost - delay) / duration))
+            if self.seed % 2:
+                right = not right
+            p.save()
+            p.setOpacity(alpha * self.level)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.translate(w if right else 0, h if bottom else 0)
+            p.scale((-1 if right else 1) * scale * sx, (-1 if bottom else 1) * scale * sy)
+            p.drawPixmap(0, 0, image)
+            p.restore()
 
     def _paint_snowman(self, p):
         if self._man <= 0:
@@ -533,9 +547,13 @@ class Effects(QObject):
         self._snow_wait = 0.0     # video durduktan sonra geçen süre
         self._visit_until = 0.0
         self._snow_timer = QTimer(self)
-        self._snow_timer.setInterval(33)
+        self._snow_timer.setInterval(200)
+        self._frost_seed = random.getrandbits(32)
+        self._frost_age = 0.0
+        self._next_visit = time.monotonic() + random.expovariate(VISIT_CHANCE)
         self._snow_last = time.monotonic()
         self._snow_timer.timeout.connect(self._tick_snow)
+        window.backend.state_changed.connect(self._wake_snow)
         self.apply()
 
     def on(self, key):
@@ -555,76 +573,97 @@ class Effects(QObject):
                 if isinstance(w, Glow):
                     w.hide()
                     w.level = 0.0
-        print(f"[snow] ayar={self._cfg.get('fx_snow')} hareket_azalt={self._cfg.get('fx_reduce_motion')} "
-              f"mevsim={in_snow_season()}", flush=True)
         if self.on("fx_snow") and in_snow_season():
-            self._snow_timer.start()
+            self._snow_timer.start(200)
         else:
             self.shutdown()
+
+    def _wake_snow(self, state):
+        if self._snow_timer.isActive():
+            self._snow_last = time.monotonic()
+            self._snow_timer.start(40 if self._snow is not None else 200)
+
+    def _release_snow(self):
+        if self._snow is not None:
+            self._frost_age = self._snow.frost
+            self._snow.hide()
+            self._snow.deleteLater()
+            self._snow = None
 
     def shutdown(self):
         self._snow_timer.stop()
         self._snow_wait = 0.0
-        if self._snow is not None:
-            self._snow.level = 0.0
-            self._snow.hide()
+        self._visit_until = 0.0
+        self._release_snow()
+        self._frost_age = 0.0
 
     def _tick_snow(self):
         w = self._win
-        reason = ("mevsim dışı" if not in_snow_season()
-                  else "pencere gizli" if not w.isVisible() or w.isMinimized()
-                  else "video oynuyor" if w.state == "playing"
-                  else "diyalog açık" if QApplication.activeModalWidget() is not None
-                  else "yağıyor")
-        if reason != getattr(self, "_snow_reason", None):
-            self._snow_reason = reason
-            print(f"[snow] {reason}", flush=True)
-        now = time.monotonic()
-        step = min(0.25, now - self._snow_last)  # gizliyken biriken süre sıçrama yapmasın
-        # ekranda kar yokken saniyede 5 yoklama yeter; yağarken 25 kare
-        interval = 40 if self._snow is not None and self._snow.isVisible() else 200
-        if self._snow_timer.interval() != interval:
-            self._snow_timer.setInterval(interval)
-        self._snow_last = now
-        if reason not in ("yağıyor", "video oynuyor", "diyalog açık"):   # pencere yok / küçültülmüş: hemen gizle
-            self._snow_wait = 0.0
-            self._visit_until = 0.0
-            if self._snow is not None:
-                self._snow.level = 0.0
-                self._snow._man = 0.0
-                self._snow.hide()
+        if not in_snow_season():
+            self.shutdown()
             return
-        self._snow_wait = self._snow_wait + step if reason == "yağıyor" else 0.0
-        falling = self._snow_wait >= 5.0          # durdurduktan 5 sn sonra başlar
-        # video oynarken de: düşük ihtimalle uğrar, merhaba der, 2-3 sn kalıp gider
-        if reason == "diyalog açık":
-            self._visit_until = 0.0
-        elif now >= self._visit_until and random.random() < VISIT_CHANCE * step:
+        now = time.monotonic()
+        step = min(0.25, now - self._snow_last)
+        self._snow_last = now
+        if not w.isVisible() or w.isMinimized():
+            self._snow_wait = self._visit_until = 0.0
+            self._release_snow()
+            self._snow_timer.setInterval(1000)
+            return
+
+        dialog = QApplication.activeModalWidget() is not None
+        playing = w.state == "playing"
+        self._snow_wait = self._snow_wait + step if not playing and not dialog else 0.0
+        falling = self._snow_wait >= 5.0
+        # Selam ziyaretinin zamanını bir kez seç. Oynatırken her karede zar atmaya gerek yok.
+        if now >= self._next_visit:
             self._visit_until = now + 0.45 + random.uniform(2, 3)
+            self._next_visit = self._visit_until + random.expovariate(VISIT_CHANCE)
+        if dialog:
+            self._visit_until = 0.0
         visiting = now < self._visit_until
         if self._snow is None:
             if not (falling or visiting):
+                if playing:
+                    # Duraklatma ve durdurma sinyalleri beklemeyi hemen keser.
+                    self._snow_timer.setInterval(max(200, min(3600000, int((self._next_visit - now) * 1000))))
+                else:
+                    self._snow_timer.setInterval(200)
                 return
             self._snow = Snow(w)
+            self._snow.seed, self._snow.frost = self._frost_seed, self._frost_age
+        elif falling and self._snow.level <= 0:
+            self._snow.restart()
         snow = self._snow
         snow.visiting = visiting
         if falling and snow.level <= 0:
-            snow.restart()
-        # 2 sn'de belirir; oynatınca yaklaşık 1 sn'de, ayar penceresi açılınca daha çabuk söner
-        fade = step * 3 if reason == "diyalog açık" else step
+            snow.frost *= 0.6     # videodan sonra buz bir miktar çözülmüş olur
+        fade = step * 3 if dialog else step
         snow.level = min(1.0, snow.level + step / 2) if falling else max(0.0, snow.level - fade)
         if snow.level <= 0 and snow._man <= 0 and not visiting:
-            snow.hide()
+            self._release_snow()
+            self._snow_timer.setInterval(200)
             return
-        snow.setGeometry(w.geometry())
+
+        # Katman yalnız oynatma alanını kaplar. Liste, başlık ve kontroller açık kalır.
+        video = w.video
+        top = w.titlebar.height() if w.titlebar.isVisible() else 0
+        pos = video.mapToGlobal(QPoint(0, top))
+        height = max(1, video.height() - top)
+        if w.controls.isVisible():
+            ground = w.controls.mapToGlobal(QPoint(0, 0)).y() - pos.y()
+            if ground > 0:
+                height = min(height, ground)
+        snow.setGeometry(pos.x(), pos.y(), video.width(), height)
+        pixels = video.width() * height * video.devicePixelRatioF() ** 2
+        interval = 66 if pixels > 3000000 else 50 if pixels > 1600000 else 40
+        if self._snow_timer.interval() != interval:
+            self._snow_timer.setInterval(interval)
         if not snow.isVisible():
             snow.show()
             if QApplication.applicationState() == Qt.ApplicationActive:
-                snow.raise_()     # arka plandayken başka uygulamanın önüne geçmesin
-        bar = w.controls
-        ground = (snow.mapFromGlobal(bar.mapToGlobal(QPoint(0, 0))).y() if bar.isVisible()
-                  else snow.height())
-        snow.advance(step * self._cfg.get("fx_anim_speed") / 100.0, ground, idle_seconds())
+                snow.raise_()
+        snow.advance(step * self._cfg.get("fx_anim_speed") / 100.0, height, idle_seconds())
 
     def eventFilter(self, obj, event):
         t = event.type()

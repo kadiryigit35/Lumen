@@ -25,8 +25,6 @@ COVER_PX = 128   # kayıtlı kapak boyutu (kare)
 LIST_ICON = 46   # listede gösterilen boyut
 FORMAT_VERSION = 1
 FILE_FILTER = "Playlist (*.json);;Tüm dosyalar (*)"
-FAIL_CHECK_MS = 700     # açılış hatasından sonra mpv'nin gerçekten boşa düştüğünü doğrulama aralığı (ms)
-FAIL_MAX_POLLS = 4
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -831,7 +829,6 @@ class PlaylistMixin:
             self.status(f"Playlist boş: {name}", 4000, "warn")
             return
         self._skipped.clear()
-        self._fail_src = None
         self.order.set_shuffle(self.order.shuffle)
         self.playlist.clear()
         self._set_context(f"Playlist: {_trunc(name, 40)}")   # ayrı bir çalan liste; kullanıcı sırasına dokunulmaz
@@ -891,43 +888,6 @@ class PlaylistMixin:
                     self._ctx_current = nxt
                 continue
             self.open_source(nxt, add=False, resume=False, record=False, queued=q)
-            self.status(f"⚠ {reason}: {name} — sonraki medyaya geçildi", 5000, "warn")
+            self.status(f"⚠ {tr(reason).rstrip('.')}: {name} — sonraki medyaya geçildi", 5000, "warn")
             return
-        self.status(f"{reason}: {name}. Sırada / listede oynatılabilir başka medya yok.", 8000, "error")
-
-    def _queue_load_failure(self, reason):
-        """Açılış sırasında gelen mpv hatası: listede başka öğe varsa doğrulayıp sonrakine geç. True = ele alındı."""
-        if (not self.source or self._pending_src is not None
-                or "load" not in self._t or "file" in self._t):
-            return False   # henüz yüklemeye başlanmadı ya da zaten açılmış (oynatma ortası hatası)
-        in_ctx = self._find_row(self.source) >= 0
-        if not (self.queue_list.count() or (self.playlist.count() >= 2 if in_ctx else self.playlist.count() >= 1)):
-            return False   # geçilecek başka öğe yok
-        if self._fail_src != self.source:   # aynı hatanın ardışık satırları tek kez işlenir
-            self._fail_src, self._fail_reason, self._fail_polls = self.source, reason, 0
-            QTimer.singleShot(FAIL_CHECK_MS, self._check_load_failure)
-        return True
-
-    def _load_dead(self):
-        idle = self.backend.prop("idle-active", None)
-        if idle is None:
-            return not self.backend.prop("path")
-        return bool(idle)
-
-    def _check_load_failure(self):
-        src = self._fail_src
-        if src is None:
-            return
-        if src != self.source or "file" in self._t:   # kullanıcı başka videoya geçti ya da medya sonunda açıldı
-            self._fail_src = None
-            return
-        if not self._load_dead():
-            self._fail_polls += 1
-            if self._fail_polls < FAIL_MAX_POLLS:
-                QTimer.singleShot(FAIL_CHECK_MS, self._check_load_failure)
-            else:
-                self._fail_src = None
-                self.status(self._fail_reason, 10000, "error")
-            return
-        self._fail_src = None
-        self._skip_invalid(src, self._fail_reason)
+        self.status(f"{tr(reason).rstrip('.')}: {name}. Sırada / listede oynatılabilir başka medya yok.", 8000, "error")

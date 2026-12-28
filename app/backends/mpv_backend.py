@@ -33,23 +33,19 @@ DECODER_NOISE = (
     "failed setup for format", "hardware accelerator", "hwaccel", "getting hw frame",
 )
 
-# Çevrimiçi videolarda RAM önbelleği alt sınırları (MiB): geri/ileri sarmada yeniden indirme azalsın.
-# Profil bundan büyük bir değer istiyorsa profil kazanır; yerel dosyalar etkilenmez.
-ONLINE_CACHE_FWD_MIB = 512
-ONLINE_CACHE_BACK_MIB = 192
-ONLINE_READAHEAD_SECS = 600  # sn: çevrimiçi akışta ileriye doğru ön yükleme süresi
 # Arama sonrası donma: mpv bir arama sonrası önbellek boş kalırsa bu kadar saniye veri birikene dek bekler;
 # ayrıca ses çıkış tamponu bu kadar dolmadan ses başlamaz. İkisi de her aramada doğrudan gecikme olarak
 # görünür: küçük tutulmalı (daha uzun değerler aramalarda 2-3 sn donma yapıyordu).
 ONLINE_CACHE_PAUSE_WAIT = 0.5   # sn
+ONLINE_CACHE_FWD_MIB = 512
+ONLINE_CACHE_BACK_MIB = 192
+ONLINE_READAHEAD_SECS = 600
 ONLINE_AUDIO_BUFFER = 0.5       # sn (mpv varsayılanı: 0.2)
 
 
-def _mib(value, default):
-    try:
-        return int(str(value).lower().replace("mib", "").strip())
-    except ValueError:
-        return default
+def _load_options(options):
+    """mpv'nin %uzunluk% biçimi bayt sayar. Başlık ve URL içindeki virgüller seçenek ayırmamalı."""
+    return ",".join(f"{key}=%{len(value.encode('utf-8'))}%{value}" for key, value in options.items())
 
 
 MOUSE_KEYS = (("MBTN_LEFT", "click"), ("MBTN_LEFT_DBL", "dblclick"), ("MBTN_MID", "mid"),
@@ -61,7 +57,7 @@ DOUBLE_CLICK_MS = 350
 
 class MpvBackend(PlayerBackend):
     name = "mpv"
-    _file_loaded = Signal()
+    _entry_event = Signal(object, str, str)
     playback_restarted = Signal()   # arama / yükleme sonrası görüntü ve ses gerçekten yeniden başladı
 
     def __init__(self, parent=None):
@@ -72,13 +68,16 @@ class MpvBackend(PlayerBackend):
             locale.setlocale(locale.LC_NUMERIC, "C")  # mpv için şart
 
         self._video = NativeVideoWidget()
+        self._prof_cache = (100, 50)
+        self._online = False
 
         self._has_file = False
         self._pending_start = 0.0
-        self._prof_cache = (100, 50)   # profilin istediği demuxer önbelleği (ileri, geri) MiB
         self._last_pos = -1.0
         self.decoder_warnings = 0
-        self._last_err, self._last_err_t = "", 0.0
+        self._entry_id = None         # arayüzün beklediği loadfile
+        self._event_id = None         # mpv olay kuyruğunda işlenen dosya
+        self._last_err = ""
         self._headers = []
         self._default_ua, self._ua_set = None, False
 
@@ -92,7 +91,7 @@ class MpvBackend(PlayerBackend):
         self._pending = {}  # mpv oluşmadan gelen ayarlar burada bekler
         self._shots = str(shots)
         self.screenshot_dir = str(shots)
-        self._file_loaded.connect(self._after_loaded)
+        self._entry_event.connect(self._handle_entry_event)
 
         # sürükleme aramaları ayrı thread'de: disk / önbellek beklerken arayüz kilitlenmesin
         self._scrub_target = None
@@ -173,9 +172,6 @@ class MpvBackend(PlayerBackend):
             log_handler=self._log,
             loglevel="error",
             cache="yes",
-            demuxer_max_bytes="300MiB",
-            demuxer_max_back_bytes="100MiB",
-            demuxer_readahead_secs=120,
             hr_seek_framedrop="yes",
             audio_stream_silence="yes",
             image_display_duration="inf",   # görsel, kullanıcı geçene kadar ekranda kalır
@@ -188,14 +184,27 @@ class MpvBackend(PlayerBackend):
         self._mpv.observe_property("eof-reached", self._on_eof)
         self._mpv.observe_property("media-title", self._on_title)
 
+        @self._mpv.event_callback("start-file")
+        def _(event):
+            self._event_id = event.data.playlist_entry_id
+            self._last_err = ""
+
         @self._mpv.event_callback("file-loaded")
         def _(event):
-            self._has_file = True
-            self._file_loaded.emit()
+            self._entry_event.emit(self._event_id, "loaded", "")
 
         @self._mpv.event_callback("playback-restart")
         def _(event):
-            self.playback_restarted.emit()
+            self._entry_event.emit(self._event_id, "restart", "")
+
+        @self._mpv.event_callback("end-file")
+        def _(event):
+            data = event.data
+            if data.reason == data.ERROR:
+                self._entry_event.emit(data.playlist_entry_id, "error", self._last_err or "Medya açılamadı.")
+            elif data.reason == data.REDIRECT and data.playlist_insert_num_entries:
+                self._entry_event.emit(data.playlist_entry_id, "redirect", str(data.playlist_insert_id))
+            self._event_id = None
 
         for key, name in MOUSE_KEYS:
             try:
@@ -217,12 +226,10 @@ class MpvBackend(PlayerBackend):
         if any(n in low for n in DECODER_NOISE):
             self.decoder_warnings += 1
             return
-        msg = f"[{prefix}] {text.strip()}"
-        now = time.monotonic()
-        if msg == self._last_err and now - self._last_err_t < 5:  # aynı hatayı tekrar tekrar gösterme
-            return
-        self._last_err, self._last_err_t = msg, now
-        self.error.emit(msg)
+        # FFmpeg başka bir akış/çözücü deneyip oynatmaya devam edebilir. Bir günlük
+        # satırı yüzünden oynatmayı kesme. Kesin hatayı end-file olayı bildirir.
+        if not self._last_err or any(s in low for s in ("403", "forbidden", "timed out", "connection reset")):
+            self._last_err = f"[{prefix}] {text.strip()}"
 
     def _on_time(self, _name, value):
         if value is None:
@@ -245,14 +252,30 @@ class MpvBackend(PlayerBackend):
 
     def _on_eof(self, _name, value):
         if value:
-            self.ended.emit()
+            self._entry_event.emit(self._event_id, "eof", "")
 
-    def _after_loaded(self):
-        if self._pending_start > 1:
-            self._mpv.seek(self._pending_start, reference="absolute")
-        self._pending_start = 0.0
-        self._set_state("paused" if self._mpv.pause else "playing")
-        self.loaded.emit()
+    def _handle_entry_event(self, entry_id, event, detail):
+        # Durdurulan ya da değiştirilen dosyanın gecikmiş olayı yeni dosyaya ait değil.
+        if self._entry_id is None or (self._entry_id and self._entry_id != entry_id):
+            return
+        if event == "redirect":
+            self._entry_id = int(detail)
+        elif event == "error":
+            self._entry_id = None
+            self._has_file = False
+            self._set_state("idle")
+            self.error.emit(detail)
+        elif event == "eof":
+            self.ended.emit()
+        elif event == "restart":
+            self.playback_restarted.emit()
+        elif event == "loaded":
+            self._has_file = True
+            if self._pending_start > 1:
+                self.seek(self._pending_start)
+            self._pending_start = 0.0
+            self._set_state("paused" if self.prop("pause", False) else "playing")
+            self.loaded.emit()
 
     # --- arayüz
     def widget(self):
@@ -280,16 +303,14 @@ class MpvBackend(PlayerBackend):
         for k, v in opts.items():
             self._set(k, v)
 
-        # RAM önbelleği: çevrimiçinde en az ONLINE_* kadar, yerelde profilin istediği kadar.
-        fwd, back = self._prof_cache
-        if is_net:
-            fwd, back = max(fwd, ONLINE_CACHE_FWD_MIB), max(back, ONLINE_CACHE_BACK_MIB)
-        self._set("demuxer-max-bytes", f"{fwd}MiB")
-        self._set("demuxer-max-back-bytes", f"{back}MiB")
+        self._online = is_net
+        self._apply_cache()
         self._set("demuxer-seekable-cache", "yes" if is_net else "auto")
         self._set("cache", "yes")
-        self._set("demuxer-readahead-secs", ONLINE_READAHEAD_SECS if is_net else 120)
-        self._set("stream-buffer-size", "4MiB" if is_net else "128KiB")
+        # Ayrı ses akışında 4 MiB dakikalarca sese denk gelebilir. mpv'nin
+        # arayı okuyarak geçmek yerine yeni bir Range isteği açmasını sağla.
+        # İleri/geri sarma önbelleği bundan bağımsız, _apply_cache içinde.
+        self._set("stream-buffer-size", "4MiB" if is_net and not audio else "128KiB")
         self._set("force-seekable", "yes" if is_net else "no")
         self._set("demuxer-donate-buffer", "yes")
 
@@ -331,11 +352,14 @@ class MpvBackend(PlayerBackend):
         # Apply the unpause when mpv starts the new file.
         load_opts["pause"] = "no"
 
-        opts_str = ",".join(f"{k}={v}" for k, v in load_opts.items())
+        self._entry_id = None
         try:
-            self._mpv.command("loadfile", url, "replace", "-1", opts_str)
-        except Exception:
-            self._mpv.command("loadfile", url, "replace", opts_str)
+            # mpv 0.38'de araya index eklendi. Adlı argümanlarla konumu mpv'ye bırak;
+            # python-mpv 1.0.5'te mpv_version_tuple bulunmuyor.
+            result = self._mpv.command("loadfile", url=url, flags="replace", options=_load_options(load_opts))
+            self._entry_id = (result or {}).get("playlist_entry_id", 0)
+        except Exception as exc:
+            self.error.emit(str(exc))
 
     def play(self):
         if self._mpv: self._mpv.pause = False
@@ -344,6 +368,7 @@ class MpvBackend(PlayerBackend):
         if self._mpv: self._mpv.pause = True
 
     def stop(self):
+        self._entry_id = None
         self._has_file = False
         try:
             self._mpv.command("stop")
@@ -370,10 +395,21 @@ class MpvBackend(PlayerBackend):
     def set_speed(self, speed):
         self._set("speed", speed)
 
+    def _apply_cache(self):
+        fwd, back = self._prof_cache
+        if self._online:
+            fwd = max(fwd, ONLINE_CACHE_FWD_MIB)
+            back = max(back, ONLINE_CACHE_BACK_MIB)
+        self._set("demuxer-max-bytes", f"{fwd}MiB")
+        self._set("demuxer-max-back-bytes", f"{back}MiB")
+        self._set("demuxer-readahead-secs", ONLINE_READAHEAD_SECS if self._online else 120)
+
     def apply_profile(self, profile_key, quality="profile", hwdec=True):
         opts = profiles.mpv_options(profile_key, hwdec)
+        self._prof_cache = tuple(int(opts.pop(key).removesuffix("MiB"))
+                                 for key in ("demuxer-max-bytes", "demuxer-max-back-bytes"))
+        self._apply_cache()
         opts["ytdl-format"] = profiles.ytdl_format(profile_key, quality)
-        self._prof_cache = (_mib(opts.get("demuxer-max-bytes"), 100), _mib(opts.get("demuxer-max-back-bytes"), 50))
         for key, value in opts.items():
             self._set(key, value)
 
@@ -431,6 +467,7 @@ class MpvBackend(PlayerBackend):
                         "lang": t.get("lang") or "",
                         "title": t.get("title") or "",
                         "selected": bool(t.get("selected")),
+                        "albumart": bool(t.get("albumart")),
                         "external": bool(t.get("external")),
                         "external_filename": (
                                 t.get("external-filename")
@@ -611,6 +648,7 @@ class MpvBackend(PlayerBackend):
             self._set(key, value)
 
     def shutdown(self):
+        self._entry_id = None
         self._scrub_stop = True
         self._scrub_wake.set()
         if self._scrub_thread is not None:

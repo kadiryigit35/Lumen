@@ -2,6 +2,23 @@
 
 TABLE = r"""
 Aç¦Open
+GitHub'da yeni sürümleri otomatik denetle¦Automatically check GitHub for new versions
+Güncellemeleri denetle¦Check for updates
+Güncellemeler denetleniyor…¦Checking for updates…
+Yeni sürüm {}¦Update {}
+Yeni sürümü incele¦View the new version
+Lumen güncellemesi¦Lumen update
+Lumen {} güncel.¦Lumen {} is up to date.
+GitHub'dan sürüm bilgisi alınamadı. Daha sonra tekrar dene.¦Couldn't check GitHub for updates. Try again later.
+Sürüm notları¦Release notes
+Daha sonra¦Later
+GitHub'dan {} MiB indirilecek. Kurulum için tekrar onay istenecek.¦Download {} MiB from GitHub. You'll be asked again before installing.
+Bu sürümün indirme seçeneklerini GitHub'da görebilirsin.¦See download options for this version on GitHub.
+GitHub'da aç¦View on GitHub
+Kurulum dosyası GitHub'dan indiriliyor…¦Downloading the installer from GitHub…
+Dosya doğrulandı. Kurulum Lumen'i kapatır ve devam eden işlemleri durdurur.¦File verified. Setup will close Lumen and stop any active tasks.
+Lumen'i kapat ve kur¦Close Lumen and install
+Güncelleme tamamlanamadı. Sürüm notlarından GitHub sayfasını açabilirsin.¦Couldn't complete the update. Open the GitHub page using Release notes.
 Oynatma listesi (P)¦Playlist (P)
 Tercihler (Ctrl+,)¦Preferences (Ctrl+,)
 Küçült¦Minimize
@@ -50,8 +67,8 @@ Kurulum: sudo apt install libmpv2  (eski sürümlerde libmpv1)¦Install: sudo ap
 Bu video özel; oynatılamaz.¦This video is private and can't be played.
 Bu video bulunduğun bölgede izlenemiyor (bölge kısıtlaması).¦This video isn't available in your region.
 Bu video yaş sınırlı: izlemek için YouTube girişi (tarayıcı çerezi) gerekiyor.¦This video is age-restricted: a YouTube sign-in (browser cookie) is required.
-YouTube bot doğrulaması istiyor. yt-dlp'yi güncelle: pip install -U "yt-dlp[default]"¦YouTube asks for bot verification. Update yt-dlp: pip install -U "yt-dlp[default]"
-YouTube formatı bulunamadı — yt-dlp[default] ve Deno kurulu ve güncel mi?¦No YouTube format found — are yt-dlp[default] and Deno installed and up to date?
+YouTube doğrulama istiyor. Bağlantıyı tarayıcıda kontrol et.¦YouTube requires verification. Check the link in your browser.
+YouTube akışı bulunamadı. Lumen ve Deno'nun güncel olduğunu kontrol et.¦No YouTube stream found. Check that Lumen and Deno are up to date.
 Sunucu erişimi reddetti (bağlantının süresi dolmuş olabilir).¦The server refused access (the link may have expired).
 Bağlantı koptu ya da sunucuya ulaşılamıyor.¦Connection lost or server unreachable.
 Profil: {}¦Profile: {}
@@ -59,8 +76,13 @@ Dosya bulunamadı: {}¦File not found: {}
 Dosya bulunamadı¦File not found
 Kaldığın yerden devam: {}¦Resuming at {}
 Yükleniyor…¦Loading…
+{} konumu yükleniyor…¦Buffering at {}…
+Seçilen konum yüklenemedi.¦Could not load the selected position.
 Bağlantı çözülüyor…¦Resolving link…
-Hızlı çözücü başarısız, mpv ile deneniyor… ({})¦Fast resolver failed, trying mpv… ({})
+Medya açılamadı.¦Could not open the media.
+YouTube ses veya görüntü akışı açılamadı.¦Could not open the YouTube audio or video stream.
+YouTube görüntü akışı bulunamadı.¦No video stream found on YouTube.
+Bağlantı zaman aşımına uğradı.¦Connection timed out.
 Bağlantı aç¦Open link
 Listeye bağlantı ekle¦Add link to list
 Panoda geçerli bir bağlantı ya da dosya yolu yok.¦No valid link or file path in the clipboard.

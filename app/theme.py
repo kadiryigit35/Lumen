@@ -121,6 +121,9 @@ QSlider::handle:horizontal { background:@text; width:12px; height:12px; margin:-
 QPushButton#chip { padding:5px 10px; }
 QPushButton#primary { background:@accent; border:none; color:@on_accent; font-weight:600; padding:7px 18px; }
 QPushButton#primary:hover { background:@accent_hover; }
+QPushButton#updateBadge { background:@accent_soft; border:1px solid @accent; color:@text;
+                         border-radius:12px; padding:3px 10px; font-weight:600; }
+QPushButton#updateBadge:hover { background:@accent; color:@on_accent; }
 QPushButton#primary:disabled { background:@surface2; color:@muted; }
 QToolButton#nudge { background:@surface2; border:1px solid @border; border-radius:8px; padding:4px 0;
                     min-width:28px; font-size:15px; }

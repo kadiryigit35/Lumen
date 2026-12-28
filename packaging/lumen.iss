@@ -2,7 +2,7 @@
   #define BundleDir "..\dist\Lumen"
 #endif
 #ifndef LumenVersion
-  #define LumenVersion "1.0.0"
+  #define LumenVersion GetVersionNumbersString(BundleDir + "\Lumen.exe")
 #endif
 #ifndef SetupOutput
   #define SetupOutput "..\release"
@@ -32,6 +32,10 @@ SolidCompression=yes
 UninstallDisplayIcon={app}\assets\lumen.ico
 ChangesAssociations=yes
 CloseApplications=yes
+#ifdef SignRelease
+SignTool=LumenSign
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -54,7 +58,11 @@ Type: files; Name: "{app}\_internal\icudt78.dll"
 
 [Files]
 Source: "..\assets\lumen.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+#ifdef SignRelease
+Source: "{#BundleDir}\Lumen.exe"; DestDir: "{app}"; Flags: ignoreversion sign
+#else
 Source: "{#BundleDir}\Lumen.exe"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "{#BundleDir}\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs
 Source: "{#BundleDir}\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs
 Source: "{#BundleDir}\cuda\*"; DestDir: "{app}\cuda"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist

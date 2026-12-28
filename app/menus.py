@@ -70,6 +70,8 @@ class MenusMixin:
                 sub.addAction(_short(name)).triggered.connect(lambda _=False, s=src: self.open_source(s))
             sub.addSeparator()
             sub.addAction("Listeyi temizle", self.store.recent_clear)
+        m.addSeparator()
+        m.addAction("Güncellemeleri denetle", lambda: self.updates.check(manual=True))
 
     # ------------------------------------------------------ altyazı hızlı ayarları (sağ tık)
     def _show_sub_menu(self, *_):

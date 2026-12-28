@@ -26,6 +26,7 @@ SAFETY_MARGIN = 900      # adresin süresi dolmadan 15 dk önce geçersiz say
 DEFAULT_TTL = 1800       # süre bilgisi olmayan adresler için 30 dk
 KEEP_HEADERS = {"user-agent", "referer", "origin", "cookie", "authorization"}  # ffmpeg'e yalnızca gerekenler
 GENERIC_FORMAT = "bv*[vcodec!^=av01]+ba/bv*+ba/b"   # profil biçimi bulunamazsa son çare (AV1 en sonda)
+COMBINED_FORMAT = "best[ext=mp4][vcodec^=avc]/best"  # ses ve görüntü aynı adreste
 # YouTube oynatıcı istemcisi denemeleri (None = yt-dlp'nin varsayılanı). İlk deneme başarısız olursa sırayla
 # diğerleri denenir: bazı videolar (yaş sınırı, SABR/yalnız-HLS) yalnızca belli istemcilerde çözülür.
 # yt-dlp tanımadığı istemci adını uyarıyla atlar, bu yüzden listede olmayan ad zarar vermez.
@@ -101,6 +102,11 @@ def _is_youtube(url):
     return any(host == h or host.endswith("." + h) for h in _YT_HOSTS)
 
 
+def expects_video(src):
+    """YouTube Music dışındaki YouTube video sayfalarında yalnızca ses başarı sayılmaz."""
+    return _is_youtube(src) and urlparse(src).hostname != "music.youtube.com"
+
+
 def _js_runtimes():
     """YouTube'un n-parametresi için yt-dlp bir JavaScript çalışma zamanı ister (varsayılan yalnız Deno).
     Sistemde bulunanları (Deno, yoksa Node/Bun) açıkça bildir. Eski yt-dlp bu anahtarı yok sayar."""
@@ -148,13 +154,16 @@ def _to_resolved(info, src):
 
     parts = info.get("requested_formats")
     if parts:
-        v = parts[0]
-        a = parts[1] if len(parts) > 1 else None
+        v = next((p for p in parts if p.get("vcodec") not in (None, "none")), parts[0])
+        a = next((p for p in parts if p is not v and p.get("acodec") != "none"), None)
         url, audio = v.get("url"), (a.get("url") if a else None)
         headers = v.get("http_headers") or info.get("http_headers") or {}
     else:
+        v = info
         url, audio = info.get("url"), None
         headers = info.get("http_headers") or {}
+    if expects_video(src) and v.get("vcodec") == "none":
+        raise RuntimeError("YouTube görüntü akışı bulunamadı.")
     if not url:
         raise RuntimeError("Akış adresi bulunamadı")
 
@@ -170,12 +179,14 @@ def _to_resolved(info, src):
     )
 
 
-def extract(src, fmt, alt_clients=False):
-    """Çözümü dener; YouTube'da başarısız olursa diğer oynatıcı istemcileri ve genel biçimle yeniden dener.
-    alt_clients: varsayılan istemcinin adresi oynatmada 403 verdi, önce diğerlerini dene."""
+def extract(src, fmt):
+    """Çözüm başarısız olursa YouTube'da diğer oynatıcı istemcilerini dene."""
     tries = [(YT_CLIENT_TRIES[0], fmt)] if _is_youtube(src) else [(None, fmt)]
     if _is_youtube(src):
-        if alt_clients or _js_runtimes() is None:
+        if fmt == COMBINED_FORMAT:
+            # Genel biçim burada tekrar ayrı ses/görüntü adreslerine dönebilir.
+            tries = [(YT_NO_JS_CLIENTS, fmt), (None, fmt), (YT_CLIENT_TRIES[2], fmt)]
+        elif _js_runtimes() is None:
             # PO Token / n-parametresini çözemeyen kurulumda varsayılan istemcilerin adresleri 403 verir;
             # visionos ilk sırada: PO Token gerektirmez.
             tries = [(YT_NO_JS_CLIENTS, fmt), (YT_NO_JS_CLIENTS, GENERIC_FORMAT), (None, fmt),
@@ -197,15 +208,14 @@ def extract(src, fmt, alt_clients=False):
 
 
 class StreamResolver(QObject):
-    done = Signal(str, object)    # kaynak, Resolved
-    failed = Signal(str, str)     # kaynak, hata
+    done = Signal(str, str, object)    # kaynak, biçim, Resolved
+    failed = Signal(str, str, str)     # kaynak, biçim, hata
 
     def __init__(self):
         super().__init__()
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lumen-resolve")
         self._mem = {}            # (kaynak, format) -> Resolved
         self._inflight = set()
-        self._prefer_alt = False   # bir adres 403 verdiyse oturum boyunca önce diğer YouTube istemcileri denenir
         self._lock = threading.Lock()
         self._load_disk()
 
@@ -269,7 +279,10 @@ class StreamResolver(QObject):
 
     def request(self, src, fmt):
         key = (src, fmt)
-        if key in self._inflight or self.get_cached(src, fmt):
+        cached = self.get_cached(src, fmt)
+        if cached:
+            return cached
+        if key in self._inflight:
             return
         self._inflight.add(key)
         try:
@@ -277,15 +290,8 @@ class StreamResolver(QObject):
         except RuntimeError:  # uygulama kapanırken
             self._inflight.discard(key)
 
-    @property
-    def prefer_alt(self):
-        return self._prefer_alt
-
-    def invalidate(self, src, escalate=False):
-        """Bu kaynağın kayıtlı adreslerini sil (süresi dolmuş / sunucu reddetmiş olabilir).
-        escalate: aynı istemciyle aynı hatayı almamak için bir sonraki çözümde farklı istemciler kullan."""
-        if escalate:
-            self._prefer_alt = True
+    def invalidate(self, src):
+        """Bu kaynağın kayıtlı adreslerini sil (süresi dolmuş / sunucu reddetmiş olabilir)."""
         with self._lock:
             for k in [k for k in self._mem if k[0] == src]:
                 self._mem.pop(k, None)
@@ -294,14 +300,14 @@ class StreamResolver(QObject):
     def _work(self, src, fmt):
         key = (src, fmt)
         try:
-            r = extract(src, fmt, self._prefer_alt)
+            r = extract(src, fmt)
             with self._lock:
                 self._mem.pop(key, None)
                 self._mem[key] = r        # en yeni sona
             self._save_disk()
-            self.done.emit(src, r)
+            self.done.emit(src, fmt, r)
         except Exception as e:
-            self.failed.emit(src, str(e))
+            self.failed.emit(src, fmt, str(e))
         finally:
             self._inflight.discard(key)
 

@@ -286,7 +286,7 @@ class MiniPlayer(QWidget):
 
     def _seek_released(self, slider):
         if self._o.duration > 0:
-            self._o._do_seek(slider.value() / slider.maximum() * self._o.duration, fast=False)
+            self._o._do_seek(slider.value() / slider.maximum() * self._o.duration)
 
     # --- fare / klavye
     def mousePressEvent(self, e):

@@ -41,5 +41,9 @@ recovered-test-data/
 *.srt
 *.bak
 .env
+*.pfx
+*.p12
+*.key
+*.pem
 
 lumen.zip

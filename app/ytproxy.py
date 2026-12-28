@@ -169,14 +169,17 @@ class _Handler(BaseHTTPRequestHandler):
                             time.sleep(0.3)
                 before = pos
                 with up:
-                    while True:
-                        buf = up.read(READ)
+                    # read() yavaş akışta bütün bloğu bekler. Özellikle arama
+                    # sonrası ilk ses paketlerini hazır olur olmaz mpv'ye ilet.
+                    while pos <= end:
+                        buf = up.read1(min(READ, end - pos + 1))
                         if not buf:
                             break
                         self.wfile.write(buf)
                         pos += len(buf)
                 up = None
                 if pos == before:   # üst sunucu hiç veri vermedi: sonsuz döngüye girme
+                    self.close_connection = True   # eksik Content-Length ile istemciyi bekletme
                     break
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass   # mpv bağlantıyı kapattı (arama / durdurma)

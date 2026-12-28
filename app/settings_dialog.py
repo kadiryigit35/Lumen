@@ -329,6 +329,9 @@ class SettingsDialog(StyledDialog):
         self.notifications = QCheckBox("Ekranın üstünde bildirim göster")
         self.notifications.setChecked(cfg.get("notifications"))
         lay.addWidget(self.notifications)
+        self.check_updates = QCheckBox("GitHub'da yeni sürümleri otomatik denetle")
+        self.check_updates.setChecked(cfg.get("check_updates"))
+        lay.addWidget(self.check_updates)
         lay.addStretch(1)
 
         # ---- Hareketler (fare)
@@ -711,6 +714,7 @@ class SettingsDialog(StyledDialog):
             "sub_avoid_hud": self.sub_avoid_hud.isChecked(),
             "auto_next": self.auto_next.isChecked(),
             "notifications": self.notifications.isChecked(),
+            "check_updates": self.check_updates.isChecked(),
             "scan_folder": self.scan_folder.isChecked(),
             "sub_size": self.sub_size.currentData(),
             "sub_color": self.sub_color.currentData(),

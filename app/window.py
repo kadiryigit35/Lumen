@@ -6,7 +6,6 @@ import re
 import shutil
 import sys
 import time
-from urllib.parse import urlparse
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QDesktopServices, QKeySequence, QShortcut
@@ -35,8 +34,7 @@ from .playlists import PlaylistMixin
 from .settings_dialog import SettingsDialog
 from .store import Store
 from .sub_panel import SubDelayPanel
-from .streams import StreamResolver
-from .streams import _is_youtube as is_youtube
+from .streams import COMBINED_FORMAT, StreamResolver, expects_video
 from . import ytproxy
 from .subtrans.langs import ISO_TO_NLLB, TARGETS as TR_TARGETS
 from .subtrans.stt import installed_model
@@ -44,6 +42,7 @@ from .subtrans.model_service import ModelService
 from .subtrans.service import SubtitleTranslateService
 from .theme import build_qss, parse_overrides
 from .ui_chrome import GRIP, DragBar, LinkDialog, ResizeFrame, Toast, window_button
+from .update_ui import UpdateChecker
 
 APP_NAME = "Lumen"
 SUB_FILTER = "Altyazı (*.srt *.ass *.ssa *.vtt *.sub);;Tüm dosyalar (*)"
@@ -54,6 +53,8 @@ SEEK_HOLD = 1.0         # yerel arama sonrası mpv'nin eski konumunu yok sayma s
 SEEK_HOLD_NET = 2.5     # ağ/online arama sonrası mpv'nin eski konumunu yok sayma süresi (sn)
 SEEK_BUSY_EXTRA = 12.0  # mpv hala arıyor / tamponluyorsa tutma süresine eklenebilecek en fazla süre (sn)
 SEEK_TOLERANCE = 1.5    # mpv'nin hedefe ulaştığı kabul edilecek fark (sn)
+SEEK_CHECK_MS = 1500    # yalnızca bekleyen çevrimiçi aramalar için
+SEEK_TIMEOUT = 15.0     # seçilen konuma geçilemezse bağlantıyı yenile (sn)
 LONG_VIDEO_SECS = 600   # bundan uzun videoda çubuk bırakılınca anahtar kareye gidilir (tam kare arama donduruyor)
 MARK_ROLE = Qt.UserRole + 3   # liste öğesine en son uygulanan "şimdi çalıyor" biçimi
 WD_FIRST_MS = 4500      # online aramadan sonra sesin oturması için bekleme süresi (ms)
@@ -108,15 +109,18 @@ def _friendly_error(msg: str) -> str:
     if "confirm your age" in low or "age-restricted" in low or "age restricted" in low:
         return "Bu video yaş sınırlı: izlemek için YouTube girişi (tarayıcı çerezi) gerekiyor."
     if "not a bot" in low or "sign in to confirm" in low:
-        return "YouTube bot doğrulaması istiyor. yt-dlp'yi güncelle: pip install -U \"yt-dlp[default]\""
+        return "YouTube doğrulama istiyor. Bağlantıyı tarayıcıda kontrol et."
     if "format is not available" in low or "javascript" in low:
-        return "YouTube formatı bulunamadı — yt-dlp[default] ve Deno kurulu ve güncel mi?"
+        return "YouTube akışı bulunamadı. Lumen ve Deno'nun güncel olduğunu kontrol et."
     if "403" in low or "forbidden" in low:
         return "Sunucu erişimi reddetti (bağlantının süresi dolmuş olabilir)."
+    if msg == "YouTube görüntü akışı bulunamadı.":
+        return msg
     if any(k in low for k in ("connection reset", "error in the pull", "timed out", "stream ends prematurely",
                               "connection refused", "failed to resolve", "unreachable")):
         return "Bağlantı koptu ya da sunucuya ulaşılamıyor."
-    return msg[:200]
+    # Ham mpv günlükleri imzalı akış adresleri ve kişisel dosya yolları içerebilir.
+    return "Medya açılamadı."
 
 
 class SeekSlider(QSlider):
@@ -202,27 +206,27 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._seek_until = 0.0
         self._scrub_resume = False      # sürükleme bitince oynatmaya devam edilecek mi
         self._remaining = False
-        self._pending_src = None
+        self._pending_stream = None
         self._pending_start = 0.0
+        self._open_timer = QTimer(self)
+        self._open_timer.setSingleShot(True)
+        self._open_timer.timeout.connect(self._open_timed_out)
+        self._track_timer = QTimer(self)
+        self._track_timer.setSingleShot(True)
+        self._track_timer.timeout.connect(lambda: self._confirm_tracks(final=True))
         self._pending_osd = None
         self._t = {}
         self.last_open_report = ""
         self._status_text = ""
         self._resolved_active = False   # şu an çalan akış yt-dlp ile çözülmüş bir adres mi
         self._recoveries = 0            # bu video için yapılan "adresi yenile" denemeleri
-        self._recovering = False
         self._skipped = set()           # bu atlama zincirinde geçersiz çıkan kaynaklar
         self._from_queue = False        # çalan video kullanıcı sırasından mı geldi (Spotify mantığı)
         self._played = []
         self._backtracked = []
         self._ctx_current = None        # çalan listede (playlist / klasör) en son çalınan öğe: sıra bitince buradan devam edilir
         self._ctx_label = ""
-        self._fail_src = None           # açılış hatası doğrulanmayı bekleyen kaynak
-        self._fail_reason, self._fail_polls = "", 0
-        self._mpv_ytdl_pref = False     # çözülmüş adres 403 verdi, mpv'nin kendi yt-dlp'si çalıştı: YouTube'da doğrudan onu kullan
-        self._ytdl_fallback = False     # şu an mpv'nin kendi yt-dlp'siyle yedek açılış deneniyor
-        self._recover_t = 0.0
-        self._recover_marker = ""       # kopan yüklemenin hata satırlarını tanımak için adres parçası
+        self._combined = False
         self._last_resolved = None
         self._hud = None                # tam ekranda kontrolleri taşıyan, bir kez oluşturulan yüzen pencere
         self._fs_hud_pending = False    # tam ekrana geçildi, yüzen pencere henüz bağlanmadı
@@ -308,6 +312,10 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._sub_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._sub_anim.valueChanged.connect(self._on_sub_anim)
 
+        self._seek_timer = QTimer(self)
+        self._seek_timer.setTimerType(Qt.PreciseTimer)
+        self._seek_timer.timeout.connect(self._check_seek)
+        self._seek_notice = None
         # Online videoda arama sonrası ses akmazsa yeniden eşitlemek için bekçi
         self._wd_timer = QTimer(self)
         self._wd_timer.setSingleShot(True)
@@ -325,6 +333,7 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         QTimer.singleShot(900, self._ensure_hud)   # tam ekran kontrol penceresini boşta önceden oluştur
         QTimer.singleShot(0, self._apply_panel_alpha)
         self.fx = effects.Effects(self, self.cfg)
+        self.updates = UpdateChecker(self)
         i18n.on_change(self._retranslate)
 
     def _retranslate(self):
@@ -394,6 +403,8 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
                     self.cfg.set(k, v)
                 if not self.cfg.get("notifications"):
                     self.toast.hide()
+                if "check_updates" in changed:
+                    self.updates.configure()
                 if changed & {"theme", "accent", "color_mode", "colors_advanced"}:
                     self._apply_theme()
                     self._apply_subtitles()
@@ -498,6 +509,12 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self.title_lbl.setAlignment(Qt.AlignCenter)
         self.title_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # uzun başlık taşmasın
         tl.addWidget(self.title_lbl, 1)
+
+        self.btn_update = QPushButton(objectName="updateBadge")
+        self.btn_update.setToolTip("Yeni sürümü incele")
+        self.btn_update.setCursor(Qt.PointingHandCursor)
+        self.btn_update.hide()
+        tl.addWidget(self.btn_update)
 
         self.btn_list = QToolButton()
         self.btn_list.setIcon(icon("list", self._text_color))
@@ -811,8 +828,7 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         self._t = {"open": time.monotonic()}
         self.last_open_report = ""   # önceki videonun süreleri yenisi için gösterilmesin
         self._recoveries = 0
-        self._recovering = False
-        self._ytdl_fallback = False
+        self._combined = False
         self.source = src
         self._from_queue = bool(queued)
         if add and not queued:
@@ -830,11 +846,10 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             if row >= 0:
                 self.playlist.setCurrentRow(row)
         self._mark_current()
-        self.video.set_audio(self._display_name(src) if media.kind_of(src) == media.AUDIO else None, self._accent)
+        self.video.set_audio(None)
         self._set_title(self._display_name(src))
         self._apply_mode(media.kind_of(src) or media.VIDEO)
         self.position, self.duration = 0.0, 0.0
-        self._seek_target = None
         self._update_time_ui()
 
         start = self.store.resume_get(src) if (resume and self.cfg.get("resume_on")) else 0.0
@@ -844,36 +859,41 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _stream_format(self):
         return profiles.ytdl_format(self.cfg.get("profile"), self.cfg.get("online_quality"))
 
-    def _start(self, src, start):
-        self._pending_src = None
+    def _start(self, src, start, *, external=False):
+        self._clear_seek()
+        self._pending_stream = None
+        self._pending_start = start
+        self._track_timer.stop()
+        self._open_timer.stop()
         self._resolved_active = False
-        if self._mpv_ytdl_pref and resolver.needs_resolver(src) and is_youtube(src):
-            self._loading("Yükleniyor…")   # önceki çözülmüş adresler 403 verdi: mpv'nin kendi yt-dlp'sine bırak
-            self._mark("resolved")
-            self._mark("load")
-            self.backend.load(src, start, use_ytdl=True)
-            return
-        if resolver.needs_resolver(src):
-            fmt_ = self._stream_format()
-            hit = self.streams.get_cached(src, fmt_)
-            if hit:
-                self._play_resolved(hit, start)
-                return
-            self._pending_src, self._pending_start = src, start
+        self._last_resolved = None
+        self._t = {"open": self._t["open"]}
+        if resolver.is_url(src):
+            self._open_timer.start(45000)
+        if resolver.needs_resolver(src) and not external:
+            # Çözüm beklenirken önceki dosya bitip sıradaki öğeyi başlatmasın.
+            self.backend.stop()
+            fmt_ = COMBINED_FORMAT if self._combined else self._stream_format()
+            self._pending_stream = (src, fmt_)
             self._loading("Bağlantı çözülüyor…")
-            self.streams.request(src, fmt_)
+            hit = self.streams.request(src, fmt_)
+            if hit:
+                self._on_stream_done(src, fmt_, hit)
         else:
             if resolver.is_url(src):
                 self._loading("Yükleniyor…")
+            else:
+                self.backend.message(None)
             self._mark("resolved")
             self._mark("load")
-            self.backend.load(src, start)
+            self.backend.load(src, start, use_ytdl=True if external else None)
 
     def _loading(self, text):
         self.backend.message(text)
         self.status(text)
 
     def _play_resolved(self, r, start):
+        self._open_timer.start(30000)
         self._set_title(r.title)
         row = self._find_row(self.source) if self.source else -1
         if row >= 0:
@@ -893,29 +913,31 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             audio = ytproxy.register(audio, r.headers)
         # Proxy üzerinden giden adreslerde yt-dlp header'larını mpv'ye geçirmeye gerek yok
         # (proxy zaten header'ları kendi ekliyor); proxy dışı adreslerde header geçir.
-        hdrs = r.headers if not ytproxy.proxyable(r.url) else None
+        hdrs = r.headers if not ytproxy.proxyable(r.url) or (audio and not ytproxy.proxyable(r.audio)) else None
         self.backend.load(url, start, audio=audio, headers=hdrs, use_ytdl=False, title=r.title)
 
-    def _on_stream_done(self, src, r):
-        if src == self._pending_src:
-            self._pending_src = None
+    def _on_stream_done(self, src, fmt_, r):
+        if (src, fmt_) == self._pending_stream:
+            self._pending_stream = None
             self._play_resolved(r, self._pending_start)
 
-    def _on_stream_failed(self, src, err):
-        if src != self._pending_src:
+    def _on_stream_failed(self, src, fmt_, err):
+        if (src, fmt_) != self._pending_stream:
             return  # önceden çözme (prefetch) hatası: sessizce geç
-        self._pending_src = None
-        self.status(f"Hızlı çözücü başarısız, mpv ile deneniyor… ({err[:80]})", 6000)
-        self._resolved_active = False
-        self._mark("resolved")
-        self._mark("load")
-        self.backend.load(src, self._pending_start, use_ytdl=True)
+        self._pending_stream = None
+        if expects_video(src) and not self._combined and (
+                "format is not available" in err.lower() or err == "YouTube görüntü akışı bulunamadı."):
+            self._combined = True
+            self._start(src, self._pending_start)
+        elif not expects_video(src) or shutil.which("yt-dlp"):
+            self._start(src, self._pending_start, external=True)
+        else:
+            self._playback_failed(_friendly_error(err))
 
     def _prefetch_next(self):
         """Sıradaki video bir link ise o çalarken arka planda çöz: geçiş anında açılsın."""
         nxt = self._peek_next(auto=True)
-        if nxt and nxt != self.source and resolver.needs_resolver(nxt) \
-                and not (self._mpv_ytdl_pref and is_youtube(nxt)):
+        if nxt and nxt != self.source and resolver.needs_resolver(nxt):
             self.streams.request(nxt, self._stream_format())
 
     def _prefetch_url(self, url):
@@ -957,7 +979,7 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     # --------------------------------------------------- kaldığı yerden devam
     def _save_resume(self):
-        if self.source and self.duration > 0:
+        if self.source and "file" in self._t and self.duration > 0:
             self.store.resume_set(self.source, self.position, self.duration)
 
     # ------------------------------------------------------------ oynatma listesi
@@ -1201,20 +1223,40 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
                                  f"ilk kare {frame:.1f} sn · toplam {total:.1f} sn")
 
     def _on_loaded(self):
-        """Her dosya yüklenişinde (durum 'çalıyor' kalsa bile) çalışır."""
+        if "load" not in self._t:
+            return
+        # YouTube'da file-loaded yalnızca demuxer'ın açıldığını bildirir.
+        # Seçili görüntü çıkışını playback-restart geldiğinde doğrula.
+        if not expects_video(self.source):
+            self._confirm_tracks()
+
+    def _confirm_tracks(self, final=False):
+        if "load" not in self._t or "file" in self._t:
+            return
+        video = any(t["selected"] and not t.get("albumart") for t in self.backend.tracks("video"))
+        audio = any(t["selected"] for t in self.backend.tracks("audio"))
+        youtube = expects_video(self.source)
+        need_audio = self._last_resolved and self._last_resolved.audio
+        missing_video = youtube and (not video or not self.backend.prop("video-params"))
+        if (not video and not audio) or missing_video or (youtube and need_audio and not audio):
+            # Parça listesi geç gelebilir. Bu sırada müzik ekranına geçme.
+            if not final:
+                if not self._track_timer.isActive():
+                    self._track_timer.start(1500)
+                return
+            reason = "YouTube ses veya görüntü akışı açılamadı." if youtube else "Medya açılamadı."
+            self._playback_failed(reason)
+            return
+        self._open_timer.stop()
+        self._track_timer.stop()
         self._start_mouse_hook()
         self._mark("file")
-        self._recovering = False
         self._skipped.clear()
-        self._fail_src = None
-        if self._ytdl_fallback:
-            self._ytdl_fallback = False
-            self._mpv_ytdl_pref = True   # yedek başarılı: bundan sonra YouTube'da doğrudan mpv'nin yt-dlp'si
         self.backend.message(None)
-        # uzantı yanıltabilir (yalnız ses içeren mp4, bağlantılar): kesin karar parça listesinden
-        has_video = bool(self.backend.tracks("video"))
-        self.video.set_audio(None if has_video else self.title_lbl.text(), self._accent)
-        kind = (media.kind_of(self.source or "") or media.VIDEO) if has_video else media.AUDIO
+        kind = media.VIDEO if video else media.AUDIO
+        if video and media.kind_of(self.source) == media.IMAGE:
+            kind = media.IMAGE
+        self.video.set_audio(self.title_lbl.text() if kind == media.AUDIO else None, self._accent)
         if kind != self.kind:
             self._apply_mode(kind)
         if self._status_text in ("Yükleniyor…", "Bağlantı çözülüyor…") or self._status_text.endswith("yenileniyor…"):
@@ -1226,32 +1268,42 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _on_playback_restart(self):
         """mpv: arama sonrası görüntü/ses gerçekten yeniden başladı. Aramadan bu yana geçen süreyi yazar
         (konum çubuğu hedefe hemen atladığı için asıl donma süresini ancak bu olay gösterir)."""
+        if "load" in self._t and "file" not in self._t:
+            self._confirm_tracks()
         if self._seeking:
             return   # sürükleme önizlemesi: burada mpv'den senkron okuma yapma (arayüzü bekletir)
         t = self.backend.prop("time-pos")
         valid_position = isinstance(t, (int, float)) and not isinstance(t, bool)
         if self._seek_target is not None:
-            if self.backend.prop("seeking", False):
+            if self._mpv_busy():
                 return
-            if (not self._seek_fast and time.monotonic() < self._seek_until
-                    and (not valid_position or abs(t - self._seek_target) > SEEK_TOLERANCE)):
+            tolerance = 15.0 if self._seek_fast else SEEK_TOLERANCE
+            if ((self._seek_timer.isActive() or time.monotonic() < self._seek_until)
+                    and (not valid_position or abs(t - self._seek_target) > tolerance)):
                 return  # önceki aramadan gelen olay yeni hedefi düşürmemeli
-        if self._seek_t0 and self._is_online():
-            print(f"[seek] oynatma {time.monotonic() - self._seek_t0:.2f} sn sonra yeniden başladı", flush=True)
-        self._seek_t0 = 0.0
+        if self._seek_t0:
+            elapsed = time.monotonic() - self._seek_t0
+            self._clear_seek()
+            if self._is_online() and self.state == "playing":
+                print(f"[seek] oynatma {elapsed:.2f} sn sonra yeniden başladı", flush=True)
+                self._arm_audio_watchdog()
         # Arama bitti: tutma süresini bekleme, çubuk hemen mpv'nin gerçek konumuna otursun (anahtar kareye inen aramalarda
         # hedefle gerçek konum arasındaki 1-2 sn'lik fark zaman aşımına kadar çubuğu yanıltmasın)
-        self._seek_target = None
         if valid_position:
             self.position = float(t)
             if not self._seeking:
                 self._update_time_ui()
 
     def _on_position(self, v):
+        if "load" not in self._t:
+            return
         if "file" in self._t and "frame" not in self._t and self.backend.prop("core-idle", True) is False:
             self._mark("frame")   # oynatma gerçekten ilerlemeye başladı (ilk konum olayı değil)
             self._report_open()
         if self._seek_target is not None:
+            # time-pos, ilk kare gelmeden de hedefi gösterebilir.
+            if self._seek_timer.isActive():
+                return
             # Arama yeni yapıldı: mpv hedefe yaklaşana kadar eski konumları yok say (çubuk geri zıplamasın)
             if abs(v - self._seek_target) <= SEEK_TOLERANCE:
                 self._seek_target = None   # hedefe ulaşıldı, normal takibe geç
@@ -1265,6 +1317,8 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self._update_time_ui()
 
     def _on_duration(self, d):
+        if "load" not in self._t:
+            return
         self.duration = d
         self._update_time_ui()
         if self._pending_osd:
@@ -1274,17 +1328,24 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
     def _on_state(self, s):
         self.state = s
         self._refresh_play_icon()
-        if s == "playing":
+        if s == "playing" and "file" in self._t:
             self.backend.message(None)
         elif s == "paused":
+            self._clear_seek()
             self._save_resume()
 
     def _on_ended(self):
-        if self._recovering:
+        self._clear_seek()
+        if "load" not in self._t:
             return
+        if "file" not in self._t:
+            self._confirm_tracks(final=True)
+            if "file" not in self._t:
+                return
         # Akış erken bittiyse (bağlantı koptu / adresin süresi doldu) videoyu bitmiş sayma:
         # yeni adresle kaldığı yerden sürdür.
-        if self.duration > 0 and self.position < self.duration - 3 and self._recover("Akış beklenmedik şekilde bitti"):
+        if self._resolved_active and self.duration > 0 and self.position < self.duration - 3:
+            self._playback_failed("Akış beklenmedik şekilde bitti")
             return
         self.store.resume_set(self.source or "", self.duration, self.duration)  # bitti: kaydı sil
         if not self.cfg.get("auto_next"):
@@ -1296,59 +1357,52 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self.open_source(nxt, add=False, resume=False, record=False, queued=queued)
 
     def _on_title(self, title):
+        if "load" not in self._t:
+            return
         self._set_title(title)
         row = self._find_row(self.source) if self.source else -1
         if row >= 0 and resolver.is_url(self.source):
             self.playlist.item(row).setText(title)
 
-    RECOVERABLE = ("403", "forbidden", "failed to open", "server returned", "connection reset",
-                   "error in the pull function", "stream ends prematurely", "timed out")
-
-    def _recover(self, reason):
-        """Çözülmüş (yt-dlp) bir akış koptuysa: eski adresi sil, yenisini çöz, kaldığı yerden sürdür (en çok 2 kez)."""
-        if self._recoveries >= 3 or not self.source or not self._resolved_active:
+    def _recover(self, reason, *, target=None):
+        """Kopan akışı yenile. YouTube açılışında ayrı adresler yerine tek akış dene."""
+        if not self._resolved_active or not self.source or self._recoveries >= 3:
+            return False
+        initial = "file" not in self._t
+        resume_at = self._pending_start if initial else max(0.0, self.position - 2)
+        if target is not None:
+            resume_at = target
+        combined = initial and expects_video(self.source) and not self._combined
+        external = (initial and not combined) or self._recoveries >= 2
+        self.streams.invalidate(self.source)
+        if external and not shutil.which("yt-dlp"):
             return False
         self._recoveries += 1
-        self._recovering = True
-        self._recover_t = time.monotonic()
-        resume_at = max(0.0, self.position - 2)
-        initial = "file" not in self._t   # adres hiç açılamadı (403 vb.)
-        r = self._last_resolved
-        host = (urlparse(r.url).hostname or "") if r is not None else ""
-        self._recover_marker = host
-        if initial and not self.streams.prefer_alt:
-            # 1. yedek: n-parametresi (JS) gerektirmeyen YouTube istemcisiyle yeniden çöz; sonraki videolar da öyle çözülür
-            print("[recover] aşama 1: farklı YouTube istemcisiyle yeniden çözülüyor", flush=True)
-            self.streams.invalidate(self.source, escalate=True)
-            self._start(self.source, resume_at)
-        elif initial or self._recoveries >= 2:
-            # 2. yedek: çözümü mpv'nin kendi yt-dlp'sine bırak
-            print("[recover] aşama 2: mpv'nin kendi yt-dlp'si", flush=True)
-            self.streams.invalidate(self.source)
-            self._resolved_active = False
-            self._pending_src = None
-            self._ytdl_fallback = True
-            self._mark("load")
-            self.backend.load(self.source, resume_at, use_ytdl=True)
-        else:
-            print("[recover] yayın ortasında kopma: adres yenileniyor", flush=True)
-            self.streams.invalidate(self.source)
-            self._start(self.source, resume_at)
-        self.status(f"{reason} — bağlantı yenileniyor…")  # _start'ın "çözülüyor…" yazısının üstüne, sebep görünsün
+        self._combined |= combined
+        self.status(f"{reason} — bağlantı yenileniyor…")
+        self._start(self.source, resume_at, external=external)
         return True
 
+    def _open_timed_out(self):
+        self._playback_failed("Bağlantı zaman aşımına uğradı.")
+
     def _on_error(self, msg):
-        low = msg.lower()
-        if self._recovering and time.monotonic() - self._recover_t < 2.0 and (
-                (self._recover_marker and self._recover_marker in msg) or "127.0.0.1" in msg
-                or "failed to recognize file format" in low):
-            return   # kopan yüklemenin art arda gelen hata satırları: yeni açılışı bozmasın
-        if any(k in low for k in self.RECOVERABLE) and self._recover("Bağlantı sorunu"):
+        self._playback_failed(_friendly_error(msg))
+
+    def _playback_failed(self, reason):
+        if not self.source or not self._t or self._recover(reason):
             return
-        self.backend.message(None)
-        if self._queue_load_failure(_friendly_error(msg)):
-            return   # açılış hatası: listedeki sonraki geçerli medyaya geçilecek
-        self.status(_friendly_error(msg), 10000, "error")
+        initial = "file" not in self._t
+        self._stop()
+        self.backend.message(reason)
+        if self.kind != media.VIDEO:
+            self._apply_mode(media.VIDEO)
+        if initial:
+            in_list = self._find_row(self.source) >= 0
+            if self.queue_list.count() or self.playlist.count() > (1 if in_list else 0):
+                self._skip_invalid(self.source, reason)
+                return
+        self.status(reason, 10000, "error")
 
     def _on_mouse(self, name):
         """Video penceresindeki fare olayları (mpv'den gelir). Hareketler Tercihler > Hareketler'den ayarlanır."""
@@ -1960,19 +2014,57 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
 
     def _do_seek(self, t, fast=None):
         """fast=None: online videoda otomatik keyframe, yerelde tam kare (hr-seek)."""
+        self._clear_seek()
         t = max(0.0, min(self.duration or t, t)) if self.duration > 0 else max(0.0, t)
+        online = self._is_online()
         if fast is None:
-            fast = self._is_online()   # DASH'ta keyframe arama: her iki akış aynı noktadan başlar → ses kesilmez
+            fast = online
         self._seek_t0 = time.monotonic()
         self._seek_target = t
         self._seek_fast = fast
-        hold = SEEK_HOLD_NET if self._is_online() else SEEK_HOLD
-        self._seek_until = time.monotonic() + hold
+        self._seek_until = self._seek_t0 + (SEEK_HOLD_NET if online else SEEK_HOLD)
         self.position = t
+        if online and self.state == "playing" and "file" in self._t:
+            self._seek_timer.start(SEEK_CHECK_MS)
         self.backend.seek(t, fast=fast, exact=not fast)
         if not self._seeking:
             self._update_time_ui()
-        self._arm_audio_watchdog()
+
+    def _clear_seek(self):
+        self._seek_timer.stop()
+        self._wd_timer.stop()
+        self._seek_t0 = 0.0
+        self._seek_target = None
+        if self._seek_notice:
+            self.toast.dismiss_message(self._seek_notice)
+            if self._status_text == self._seek_notice:
+                self._status_text = ""
+            self._seek_notice = None
+
+    def _check_seek(self):
+        """Sadece geciken çevrimiçi aramalarda çalışır. Yeni arama eski denemeyi iptal eder."""
+        target = self._seek_target
+        if (target is None or self._seeking or self.state != "playing" or "file" not in self._t
+                or self.backend.prop("pause", False)):
+            self._clear_seek()
+            return
+        if not self._mpv_busy() and not self.backend.prop("core-idle", False):
+            # Yeniden başlama olayı gecikmiş veya tamponlama sırasında gelmiş olabilir.
+            self._on_playback_restart()
+            if self._seek_target is None:
+                return
+        if time.monotonic() - self._seek_t0 < SEEK_TIMEOUT:
+            if self._seek_notice is None:
+                self._seek_notice = f"{fmt(target)} konumu yükleniyor…"
+                self.status(self._seek_notice, persistent=True)
+            return
+        self._clear_seek()
+        reason = "Seçilen konum yüklenemedi."
+        if (self._resolved_active and self._last_resolved and not self._last_resolved.live
+                and self._recover(reason, target=target)):
+            print(f"[seek] {fmt(target)} için bağlantı yenileniyor", flush=True)
+            return
+        self.status(reason, 5000, "error")
 
     def _is_online(self):
         return bool(self.source) and resolver.is_url(self.source)
@@ -2021,6 +2113,7 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
                 self.lbl_hover.setText(text)
 
     def _on_seek_pressed(self):
+        self._clear_seek()
         self._seeking = True
         self.lbl_hover.clear()
         # yerelde sürüklerken duraklat: hem ses cızırtısı olmaz hem de sona yaklaşınca sonraki videoya atlanmaz
@@ -2083,18 +2176,26 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
         if self.kind == media.IMAGE and self.state != "idle":
             return
         if self.state == "idle" and self.source:
-            self._start(self.source, 0.0)
+            if not self._pending_stream:
+                self.open_source(self.source, add=False, resume=False, record=False, queued=self._from_queue)
         else:
             self.backend.toggle_pause()
 
     def _stop(self):
         self._save_resume()
-        self._pending_src = None
+        self._clear_seek()
+        self._pending_stream = None
+        self._pending_osd = None
+        self._open_timer.stop()
+        self._track_timer.stop()
+        self._t = {}
+        self._resolved_active = False
+        self._last_resolved = None
         self.backend.stop()
         self.video.set_audio(None)
         self.backend.message(None)
         self.status("")
-        self.position = 0.0
+        self.position = self.duration = 0.0
         self._update_time_ui()
 
     def _on_speed(self):
@@ -2383,7 +2484,12 @@ class MainWindow(ModeMixin, MenusMixin, PlaylistMixin, ClipMixin, QMainWindow):
             self._add_to_playlist(extra)
 
     def closeEvent(self, e):
+        self._clear_seek()
+        self.updates.shutdown()
         self._save_resume()
+        self._open_timer.stop()
+        self._track_timer.stop()
+        self._pending_stream = None
         self._shutdown_clip()
         self._cancel_translation()
         self.model_service.shutdown()

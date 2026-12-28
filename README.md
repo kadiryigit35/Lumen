@@ -33,7 +33,20 @@ değiştirilebilir renkler ve sade arayüz.
 **[Lumen-Setup.exe dosyasını son sürümden indir](../../releases/latest)**
 
 Kurulum dosyasıyla Python veya `libmpv-2.dll` kurman gerekmez. Çeviri modelleri uygulama içinden
-(**Tercihler → Çeviri**) ayrıca indirilir. YouTube bağlantıları için Deno gerekir: `winget install DenoLand.Deno`
+(**Tercihler → Çeviri**) ayrıca indirilir. YouTube için gereken Deno, `tools\deno.exe` olarak pakette
+bulunuyorsa ayrıca kurman gerekmez. Eksikse `winget install DenoLand.Deno` komutuyla kurup Lumen'i yeniden başlat.
+
+### Güncellemeler
+
+1.1.1'den itibaren paketlenmiş Lumen, GitHub Releases'teki en son kararlı sürümü arka planda denetler.
+Yeni sürüm varsa sağ üstte **Yeni sürüm** düğmesi görünür. **Aç → Güncellemeleri denetle** ile
+istediğin zaman kontrol edebilir, **Tercihler → Davranış** bölümünden otomatik denetimi kapatabilirsin.
+
+Windows'ta kurulum sihirbazıyla yüklediysen **İndir** seçeneğiyle yeni paketi alabilirsin.
+Lumen dosya boyutunu ve SHA-256 değerini GitHub'ın bildirdiği bilgilerle karşılaştırır.
+**Lumen'i kapat ve kur** seçeneği açık işlemleri durdurur ve Windows kurulum sihirbazını başlatır.
+İndirme ve kurulum ayrı ayrı onay gerektirir. Taşınabilir sürümde ve kaynak koddan çalıştırırken
+güncelleme penceresi sürüm sayfasını açar.
 
 ## Kurulum (kaynak koddan)
 
@@ -60,12 +73,13 @@ build.bat
 Komut, bağımlılıkları ayrı bir `.venv-build` ortamına kurar ve PyInstaller'ı (`lumen.spec`) çalıştırır. Çıktı `dist\Lumen\Lumen.exe`
 (klasörün tamamını zipleyip dağıt). Derlemeden önce `libmpv-2.dll` proje kökünde olmalı.
 - **Yollar:** gömülü varlıklar (libmpv-2.dll) `_MEIPASS` (`_internal`) içinden; **model, ayarlar ve kullanıcı verisi exe'nin yanından**
-  okunur/yazılır: `models\nllb-200\`, `data\settings.ini`, `data\streams.json` (`app/paths.py`). Exe klasörüne yazılamıyorsa
-  (ör. Program Files) `%LOCALAPPDATA%\Lumen` kullanılır. Geliştirmede ayarlar kayıt defterinde, `streams.json` `~/.lumen` altında kalır.
+  okunur/yazılır: `models\nllb-200\`, `data\settings.ini`, `data\streams2.json` (`app/paths.py`). Exe klasörüne yazılamıyorsa
+  (ör. Program Files) `%LOCALAPPDATA%\Lumen` kullanılır. Geliştirmede ayarlar kayıt defterinde, `streams2.json` `~/.lumen` altında kalır.
 - **DLL araması:** `main.py` sırayla exe klasörünü, gömülü dizini ve `tools\` klasörünü PATH'e ekler; kullanıcı exe'nin yanına kendi
   `libmpv-2.dll` dosyasını koyarak gömülü olanı değiştirebilir.
 - **Çeviri araçları:** `build.bat`, FFmpeg ve FFprobe'u proje kökündeki `tools\` klasöründen veya PATH'ten bulup DLL bağımlılıklarıyla birlikte `dist\Lumen\tools` içine alır. İkisini de aynı FFmpeg paketinden kullan.
-- **İsteğe bağlı araçlar:** `tools\` klasörüne `yt-dlp.exe` / `deno.exe` (mpv'nin kendi YouTube yolu için) eklenebilir. GPU ile çeviri için `cuda\` klasörüne cuBLAS 12 / cuDNN 9 DLL'leri konabilir
+- **YouTube** için derleme sırasında önce `tools\deno.exe`, sonra PATH kontrol edilir. Deno bulunursa lisansıyla birlikte pakete kopyalanır ve çalıştığı doğrulanır. Bulunamazsa derleme uyarıyla devam eder. Lumen, yt-dlp Python modülünü paketler. mpv'nin ek yedek yolu için `tools\yt-dlp.exe` eklenebilir.
+- **İsteğe bağlı araçlar:** GPU ile çeviri için `cuda\` klasörüne cuBLAS 12 / cuDNN 9 DLL'leri konabilir
   (yoksa otomatik CPU).
 - **NLLB-200 ve Whisper modellerini Tercihler → Çeviri bölümünden ayrı ayrı indirip kaldırabilirsin.**
   Model dosyaları paketten ayrı tutulur. NLLB-200 yaklaşık 650 MB'tır.
@@ -78,10 +92,31 @@ Inno Setup 6 kuruluysa proje kökünde `build-installer.bat` çalıştır. Kurul
 
 Kurulan sürüm modelleri, ayarları ve oynatma listelerini `%LOCALAPPDATA%\Lumen` altında tutar.
 
+Güncellemeyi dağıtmak için `app/version.py` içindeki sürümü artırıp kurulum paketini yeniden oluştur.
+GitHub Releases'te aynı sürüm numarasıyla (örneğin `v1.1.2`) bir taslak oluştur ve
+`release\Lumen-Setup.exe` dosyasını adını değiştirmeden ekle. Sürümü ön sürüm olarak işaretlemeden
+**Latest** olarak yayımla. Uygulama, herkese açık sürüm bilgilerini GitHub anahtarı kullanmadan okur.
+
 Kurulum, desteklenen dosya türleri için Lumen'i Windows'un **Birlikte aç** listesine ekler.
 Mevcut varsayılanların korunur. Örneğin MP3 veya JPG dosyalarını çift tıklayarak Lumen'de açmak için
 kurulumun son ekranındaki Windows ayarları seçeneğini işaretle veya **Ayarlar → Uygulamalar →
 Varsayılan uygulamalar** bölümünde ilgili uzantı için Lumen'i seç. Taşınabilir sürüm bu kaydı yapmaz.
+
+### İsteğe bağlı kod imzalama
+
+Varsayılan derleme imzasızdır. Kurulum paketini imzalamak için Windows SDK'daki `signtool.exe` PATH'te,
+güvenilir bir kod imzalama sertifikası ve özel anahtarı da geçerli kullanıcının sertifika deposunda olmalı.
+PowerShell'de `Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert` ile doğru sertifikanın parmak izini bul.
+
+```powershell
+$env:LUMEN_SIGN_THUMBPRINT = "SERTIFIKANIN_40_HANELI_PARMAK_IZI"
+.\build-installer.bat
+```
+
+Bu seçenek Lumen'i, kurulum programını ve kaldırıcıyı zaman damgasıyla imzalar. İmzalama veya
+doğrulama başarısız olursa işlem hata verir. Özel anahtarı veya sertifika parolasını projeye ekleme.
+[Microsoft SmartScreen](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+yeni dosyalarda imza olsa bile uyarı gösterebilir.
 
 ## Linux Mint'te paketleme
 
@@ -182,18 +217,17 @@ veya önce altyazı, altyazı yoksa ses seçilebilir.
 - İlk sesten çeviri isteğinde seçilen mod kaydedilir ve **Tercihler → Çeviri → Ses çevirisi modu** bölümünden değiştirilebilir. Canlı altyazı ilk parça hazır olduğunda görünür. Canlı çeviriyi **Oto Çeviri → Canlı çeviriyi durdur** ile kapatabilirsin.
 
 ## Online videoda önbellek ve ileri/geri sarma
-- RAM önbelleği (demuxer cache) açıktır: online videolarda en az 512 MiB ileri / 192 MiB geri (profil daha büyükse o), aranabilir önbellek açık.
+- İnternet videolarında ileri sarma için 512 MiB, geri sarma için 192 MiB önbellek sınırı kullanılır. Yerel dosyalarda sınırları seçtiğin profil belirler. Bellek kullanımı içeriğe göre değişir.
 - Sarma sonrası "görüntü var ses yok" boşluğuna karşı: online videolarda `cache-pause-wait=0.5` ve `audio-buffer=0.5`; ses bekçisi (watchdog) ~2,5 sn içinde sesi yeniden eşitler. Konsolda `WATCHDOG …` satırı basılır.
 
 ## Hız / internet videoları
-YouTube vb. linkler Lumen içinde (yt-dlp modülüyle) çözülür:
-- yt-dlp bir kez yüklenir ve yeniden kullanılır; gereksiz ağ istekleri (HLS/DASH manifestleri, çevrilmiş altyazı) atlanır.
-- Çözülen adresler **diske kaydedilir** (`~/.lumen/streams.json`) ve süreleri dolana kadar kullanılır:
-  daha önce açtığın bir link yeni oturumda bile anında açılır.
+Lumen, YouTube gibi sitelerin bağlantılarını yt-dlp ile çözer.
+
+- Çözülen adresler `streams2.json` dosyasına kaydedilir ve süreleri dolana kadar kullanılır.
 - Bağlantı penceresine link yapıştırınca Enter'a basılmadan çözmeye başlanır; listedeki sıradaki link çalarken önceden çözülür.
-- YouTube bir akışı ortada kesebilir (HTTP 403 / erken bitiş). Lumen bunu "video bitti" saymaz:
-  adresi yeniden çözer ve kaldığı yerden sürdürür (en çok 2 kez).
-- Hepsi başarısız olursa mpv'nin kendi yolu denenir. "Hızlı başlatma" (Tercihler → Performans) ağ videoları için akış analizini kısaltır.
+- YouTube'da görüntü veya ayrı ses akışı açılmazsa Lumen ses ve görüntüyü birlikte taşıyan bir akışı dener. Bu akışın çözünürlüğü daha düşük olabilir.
+- Akış oynatma sırasında kesilirse Lumen bağlantıyı yenileyip kaldığın yerden devam etmeyi dener.
+- Harici `yt-dlp.exe` bulunursa son seçenek olarak mpv'nin kendi çözücüsü de kullanılabilir. Video açılamazsa **Oynat** ile tekrar deneyebilirsin.
 
 ## Kısayollar
 Boşluk: oynat/duraklat · ←/→: 5 sn · Shift+←/→: 30 sn · ↑/↓: ses · M: sessiz · F / F11: tam ekran ·
